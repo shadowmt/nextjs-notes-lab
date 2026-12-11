@@ -1,36 +1,83 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# nextjs-notes-lab
 
-## Getting Started
+Next.js（App Router）と Prisma ORM 8、PostgreSQL 18 を用いたフルスタック Web アプリケーションの設計・検証リポジトリです。
+別リポジトリで構築した .NET バックエンド検証環境（[dotnet-lab](https://github.com)）と同じ「ノート管理ドメイン」を題材に、モダンな TypeScript フルスタック構成での設計と挙動を体系的に検証しています。
 
-First, run the development server:
+## 作成の目的と背景
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+これまでの Nuxt.js（Vue）や TypeScript、バックエンド開発の経験を土台に、**「Next.js App Router のサーバー中心設計（Server Components / Server Actions）と、Prisma ORM 8 による契約ベースのスキーマ・マイグレーション管理を実務レベルで体系化すること」**を目的として構築しました。
+
+### 開発プロセスとAI活用について
+
+設計規約（`AGENTS.md`）の策定をもとに、コーディングやドキュメント整理は AI エージェントと協業しながら進めています。自身ではアーキテクチャの選定、実挙動の検証、および Nuxt.js や旧バージョンとの設計比較・ハマりどころの言語化に注力しています。
+
+## ドキュメント一覧
+
+* **AGENTS.md** — AI エージェント向けの設計方針・TypeScript / Next.js / Prisma 8 コーディング規約
+* **TASKS.md** — データベーススキーマ設計、フェーズ別構築記録、設計判断の根拠
+* **LEARNING.md** — Nuxt.js との設計比較、Prisma 8 / PostgreSQL 18 検証時のハマりどころ・運用ナレッジ集
+
+## アーキテクチャ概要
+
+データベース操作をクライアント側に一切露出させず、Next.js のサーバーサイド層（Server Components / Server Actions）から Prisma ORM 8 経由で PostgreSQL 18 にアクセスする単方向データフロー構成をとっています。
+
+```mermaid
+flowchart LR
+    Browser[ブラウザ] -->|画面表示リクエスト| RSC[Next.js Server Components]
+    Browser -->|フォーム送信 / 更新| SA[Next.js Server Actions]
+    Browser <-->|UI操作 / 状態更新| CC[Client Components]
+
+    subgraph NextApp [nextjs-notes-lab : Next.js 16 App Router]
+        RSC
+        SA
+        CC
+        Prisma[Prisma ORM 8 Client]
+        RSC -->|初期データ取得| Prisma
+        SA -->|CRUD / トランザクション| Prisma
+        SA -.->|revalidatePath| RSC
+    end
+
+    Prisma -->|SQL / TCP| DB[(PostgreSQL 18)]
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## 主要技術スタック
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+* **Frontend / Backend:** Next.js 16 (App Router), React 19, TypeScript
+* **ORM / Database:** Prisma ORM 8 (`contract.prisma`), PostgreSQL 18
+* **Validation:** Zod
+* **Styling:** Tailwind CSS
+* **Container Runtime:** Podman / Docker (`compose.yml`)
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## 検証を通じて意識した設計ポイント
 
-## Learn More
+1. **Server / Client Components の明確な責務分離** — 初期データ取得は Server Component に集約し、検索フィルタやインライン編集などブラウザ操作が必要な末端 UI のみを `'use client'` として分離しています。
+2. **Prisma ORM 8 の契約ベース管理の検証** — `prisma.config.ts` と `src/prisma/contract.prisma` を用いた型生成（`prisma contract emit`）および計画ベースのマイグレーション（`prisma migration plan` → `db migrate`）を検証しています。
+3. **既存知見（Nuxt.js）からの設計マッピング** — データのライフサイクルやサーバー／クライアント境界の考え方を Nuxt.js と対比させ、再現可能なナレッジとして `LEARNING.md` に記録しています。
 
-To learn more about Next.js, take a look at the following resources:
+## クイックスタート
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+### 1. 前提条件
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+* Node.js 22 以上
+* Podman（または Docker）
 
-## Deploy on Vercel
+### 2. 環境変数とデータベースの起動
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+```bash
+cp .env.example .env
+podman compose up -d
+```
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+*(※ Docker 環境の場合は `docker compose up -d` を実行してください)*
+
+### 3. パッケージ導入・マイグレーション・開発サーバー起動
+
+```bash
+npm install
+npx prisma contract emit
+npx prisma db migrate
+npm run dev
+```
+
+ブラウザで `http://localhost:3000` にアクセスすると動作確認ができます。
+
