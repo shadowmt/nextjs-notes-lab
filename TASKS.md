@@ -32,16 +32,16 @@
 * [x] `AGENTS.md` / `TASKS.md` / `README.md` の初期構成作成
 
 ### Phase 2: 開発用 DB と Prisma 8 スキーマ・クライアント構築
-* [ ] ローカル開発用 `compose.yml`（PostgreSQL 18）の作成と起動確認
-* [ ] `src/prisma/contract.prisma` への `Note` / `Tag` モデル定義
-* [ ] `npx prisma contract emit` によるクライアントコード生成と `src/lib/prisma.ts`（シングルトン）の実装
-* [ ] `npx prisma migration plan` および `npx prisma db migrate` による初期マイグレーション適用
+* [x] ローカル開発用 `compose.yml`（PostgreSQL 18）の作成と起動確認
+* [x] `src/prisma/contract.prisma` への `Note` / `Tag` モデル定義
+* [x] `npx prisma contract emit` によるクライアントコード生成と `src/lib/prisma.ts`（シングルトン）の実装
+* [x] `npx prisma migration plan` および `npx prisma db migrate` による初期マイグレーション適用
 
 ### Phase 3: Server Components ＋ Server Actions による基本 CRUD
-* [ ] `src/app/page.tsx`（Server Component）でのノート一覧・タグ一覧の取得（`include` によるリレーション取得）
-* [ ] `src/app/actions/noteActions.ts`（Server Actions）による作成・更新・ピン留め切替・削除の実装
-* [ ] Zod を用いたサーバーサイドバリデーションの組み込み
-* [ ] `revalidatePath('/')` によるデータ更新後のキャッシュ再検証と画面反映の確認
+* [x] `src/app/page.tsx`（Server Component）でのノート一覧・タグ一覧の取得（`include` によるリレーション取得）
+* [x] `src/app/actions/noteActions.ts`（Server Actions）による作成・更新・ピン留め切替・削除の実装
+* [x] Zod を用いたサーバーサイドバリデーションの組み込み
+* [x] `revalidatePath('/')` によるデータ更新後のキャッシュ再検証と画面反映の確認
 
 ### Phase 4: Client Components の分離と UX 改善
 * [ ] `src/components/NoteForm.tsx`（`'use client'`）の切り出しと送信状態制御

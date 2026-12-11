@@ -88,3 +88,10 @@ src/
 3. ESLint の警告・エラーが残っていないこと（`npm run lint` が通ること）。
 4. `TASKS.md` の該当するチェックボックスを更新すること。
 
+## 7. テスト規約（Server Actions への TDD 適用）
+
+* `src/app/actions/` 配下の Server Actions およびバリデーションロジックを実装する際は、**テスト駆動開発（TDD：Red → Green → Refactor）** で進めること。
+* テストフレームワークには **Vitest** を使用し、`src/app/actions/__tests__/` にテストファイルを配置すること。
+* 正常系（作成・更新・ピン留め・削除・`revalidatePath` 呼び出し）および異常系（タイトル空文字・文字数超過などの Zod バリデーションエラー）のテストを先に作成して失敗を確認してから、本実装を行うこと。
+* テストの実行コマンドは `npx vitest run` とし、完了条件（`tsc` / `lint`）に加えてテストがすべてパスすることを必須とする。
+
