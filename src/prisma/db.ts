@@ -1,12 +1,3 @@
-import 'dotenv/config';
-import postgres from '@prisma/orm-postgres/runtime';
-import { contractFromJson } from '@prisma/orm-postgres/static';
-import type { Contract } from './contract.d.js';
-import contractJson from './contract.json' with { type: 'json' };
-
-export const contract = contractFromJson<Contract>(contractJson);
-
-export const db = postgres({
-  contract,
-  url: process.env['DATABASE_URL']!,
-});
+// クライアントのインスタンス生成は src/lib/prisma.ts（globalThis シングルトン）に集約している。
+// このファイルは `prisma orm init` 生成時の import 経路との互換のための再エクスポート。
+export { contract, db } from '../lib/prisma';
