@@ -12,6 +12,14 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Prisma 8 の生成物（`prisma contract emit` で毎回上書きされるため lint 対象外）:
+    "src/prisma/contract.d.ts",
+    "migrations/**",
+    // エディタ別 skills 配布ディレクトリ（ベンダーコードのため lint 対象外）:
+    ".agents/**",
+    ".claude/**",
+    ".cursor/**",
+    ".devin/**",
   ]),
 ]);
 
