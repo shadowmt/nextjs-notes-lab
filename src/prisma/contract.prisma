@@ -1,21 +1,18 @@
 // use prisma-8
 
-model User {
+model Note {
   id        Int                @id @default(autoincrement())
-  email     String             @unique
-  username  String?
-  name      String?
-  posts     Post[]
+  title     String
+  content   String?
+  isPinned  Boolean            @default(false)
+  tag       Tag?               @relation(fields: [tagId], references: [id])
+  tagId     Int?
   createdAt DateTime           @default(now()) @onCreate(now())
   updatedAt temporal.UpdatedAt
 }
 
-model Post {
-  id        Int                @id @default(autoincrement())
-  title     String
-  content   String?
-  author    User               @relation(fields: [authorId], references: [id])
-  authorId  Int
-  createdAt DateTime           @default(now()) @onCreate(now())
-  updatedAt temporal.UpdatedAt
+model Tag {
+  id    Int    @id @default(autoincrement())
+  name  String @unique
+  notes Note[]
 }

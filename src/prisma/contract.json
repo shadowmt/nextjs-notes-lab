@@ -4,12 +4,12 @@
   "target": "postgres",
   "profileHash": "acce1918cc027c4643d54a338c3244818bcb05a68c5bf3bee655dc1ed12e8310",
   "roots": {
-    "Post": {
-      "model": "Post",
+    "Note": {
+      "model": "Note",
       "namespace": "public"
     },
-    "User": {
-      "model": "User",
+    "Tag": {
+      "model": "Tag",
       "namespace": "public"
     }
   },
@@ -17,15 +17,8 @@
     "namespaces": {
       "public": {
         "models": {
-          "Post": {
+          "Note": {
             "fields": {
-              "authorId": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/int4@1",
-                  "kind": "scalar"
-                }
-              },
               "content": {
                 "nullable": true,
                 "type": {
@@ -50,6 +43,20 @@
                   "kind": "scalar"
                 }
               },
+              "isPinned": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/bool@1",
+                  "kind": "scalar"
+                }
+              },
+              "tagId": {
+                "nullable": true,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              },
               "title": {
                 "nullable": false,
                 "type": {
@@ -69,28 +76,25 @@
               }
             },
             "relations": {
-              "author": {
+              "tag": {
                 "cardinality": "N:1",
-                "nullable": false,
+                "nullable": true,
                 "on": {
                   "localFields": [
-                    "authorId"
+                    "tagId"
                   ],
                   "targetFields": [
                     "id"
                   ]
                 },
                 "to": {
-                  "model": "User",
+                  "model": "Tag",
                   "namespace": "public"
                 }
               }
             },
             "storage": {
               "fields": {
-                "authorId": {
-                  "column": "authorId"
-                },
                 "content": {
                   "column": "content"
                 },
@@ -100,6 +104,12 @@
                 "id": {
                   "column": "id"
                 },
+                "isPinned": {
+                  "column": "isPinned"
+                },
+                "tagId": {
+                  "column": "tagId"
+                },
                 "title": {
                   "column": "title"
                 },
@@ -108,28 +118,11 @@
                 }
               },
               "namespaceId": "public",
-              "table": "Post"
+              "table": "Note"
             }
           },
-          "User": {
+          "Tag": {
             "fields": {
-              "createdAt": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/timestamptz-date@1",
-                  "kind": "scalar",
-                  "typeParams": {
-                    "precision": 3
-                  }
-                }
-              },
-              "email": {
-                "nullable": false,
-                "type": {
-                  "codecId": "pg/text@1",
-                  "kind": "scalar"
-                }
-              },
               "id": {
                 "nullable": false,
                 "type": {
@@ -138,24 +131,7 @@
                 }
               },
               "name": {
-                "nullable": true,
-                "type": {
-                  "codecId": "pg/text@1",
-                  "kind": "scalar"
-                }
-              },
-              "updatedAt": {
                 "nullable": false,
-                "type": {
-                  "codecId": "pg/timestamptz-date@1",
-                  "kind": "scalar",
-                  "typeParams": {
-                    "precision": 3
-                  }
-                }
-              },
-              "username": {
-                "nullable": true,
                 "type": {
                   "codecId": "pg/text@1",
                   "kind": "scalar"
@@ -163,45 +139,33 @@
               }
             },
             "relations": {
-              "posts": {
+              "notes": {
                 "cardinality": "1:N",
                 "on": {
                   "localFields": [
                     "id"
                   ],
                   "targetFields": [
-                    "authorId"
+                    "tagId"
                   ]
                 },
                 "to": {
-                  "model": "Post",
+                  "model": "Note",
                   "namespace": "public"
                 }
               }
             },
             "storage": {
               "fields": {
-                "createdAt": {
-                  "column": "createdAt"
-                },
-                "email": {
-                  "column": "email"
-                },
                 "id": {
                   "column": "id"
                 },
                 "name": {
                   "column": "name"
-                },
-                "updatedAt": {
-                  "column": "updatedAt"
-                },
-                "username": {
-                  "column": "username"
                 }
               },
               "namespaceId": "public",
-              "table": "User"
+              "table": "Tag"
             }
           }
         }
@@ -213,13 +177,8 @@
       "public": {
         "entries": {
           "table": {
-            "Post": {
+            "Note": {
               "columns": {
-                "authorId": {
-                  "codecId": "pg/int4@1",
-                  "dataType": "pg/int4",
-                  "nullable": false
-                },
                 "content": {
                   "codecId": "pg/text@1",
                   "dataType": "pg/text",
@@ -245,6 +204,20 @@
                     "kind": "function"
                   },
                   "nullable": false
+                },
+                "isPinned": {
+                  "codecId": "pg/bool@1",
+                  "dataType": "pg/bool",
+                  "default": {
+                    "kind": "literal",
+                    "value": false
+                  },
+                  "nullable": false
+                },
+                "tagId": {
+                  "codecId": "pg/int4@1",
+                  "dataType": "pg/int4",
+                  "nullable": true
                 },
                 "title": {
                   "codecId": "pg/text@1",
@@ -263,31 +236,31 @@
               "foreignKeys": [
                 {
                   "index": {
-                    "name": "Post_authorId_idx_e47547ed"
+                    "name": "Note_tagId_idx_86854244"
                   },
                   "source": {
                     "columns": [
-                      "authorId"
+                      "tagId"
                     ],
                     "namespaceId": "public",
-                    "tableName": "Post"
+                    "tableName": "Note"
                   },
                   "target": {
                     "columns": [
                       "id"
                     ],
                     "namespaceId": "public",
-                    "tableName": "User"
+                    "tableName": "Tag"
                   }
                 }
               ],
               "indexes": [
                 {
                   "columns": [
-                    "authorId"
+                    "tagId"
                   ],
-                  "name": "Post_authorId_idx_e47547ed",
-                  "prefix": "Post_authorId_idx",
+                  "name": "Note_tagId_idx_86854244",
+                  "prefix": "Note_tagId_idx",
                   "unique": false
                 }
               ],
@@ -298,25 +271,8 @@
               },
               "uniques": []
             },
-            "User": {
+            "Tag": {
               "columns": {
-                "createdAt": {
-                  "codecId": "pg/timestamptz-date@1",
-                  "dataType": "pg/timestamptz",
-                  "default": {
-                    "expression": "now()",
-                    "kind": "function"
-                  },
-                  "nullable": false,
-                  "typeParams": {
-                    "precision": 3
-                  }
-                },
-                "email": {
-                  "codecId": "pg/text@1",
-                  "dataType": "pg/text",
-                  "nullable": false
-                },
                 "id": {
                   "codecId": "pg/int4@1",
                   "dataType": "pg/int4",
@@ -329,20 +285,7 @@
                 "name": {
                   "codecId": "pg/text@1",
                   "dataType": "pg/text",
-                  "nullable": true
-                },
-                "updatedAt": {
-                  "codecId": "pg/timestamptz-date@1",
-                  "dataType": "pg/timestamptz",
-                  "nullable": false,
-                  "typeParams": {
-                    "precision": 3
-                  }
-                },
-                "username": {
-                  "codecId": "pg/text@1",
-                  "dataType": "pg/text",
-                  "nullable": true
+                  "nullable": false
                 }
               },
               "foreignKeys": [],
@@ -355,7 +298,7 @@
               "uniques": [
                 {
                   "columns": [
-                    "email"
+                    "name"
                   ]
                 }
               ]
@@ -366,10 +309,10 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "de0326a8209b6a1a2663b6c532079b8e86f21dae6728979fa9cb63826a867b5e"
+    "storageHash": "37cd519557c53daf581cb6452a03d55e1cfdf71cffa5bb2aac3fe8fc71d1758f"
   },
   "execution": {
-    "executionHash": "0088c17d621b020e0cc8901da283a90c4aafcd616a9f7a4974e3d38b2f989d91",
+    "executionHash": "c7df2d05c15c2b53ccca9dafef4fa11dabd08e3dcecf33355e6381f700941347",
     "mutations": {
       "defaults": [
         {
@@ -381,7 +324,7 @@
             }
           },
           "ref": {
-            "entry": "Post",
+            "entry": "Note",
             "field": "createdAt",
             "namespace": "public"
           }
@@ -402,42 +345,7 @@
             }
           },
           "ref": {
-            "entry": "Post",
-            "field": "updatedAt",
-            "namespace": "public"
-          }
-        },
-        {
-          "onCreate": {
-            "id": "timestampNow",
-            "kind": "generator",
-            "params": {
-              "precision": 3
-            }
-          },
-          "ref": {
-            "entry": "User",
-            "field": "createdAt",
-            "namespace": "public"
-          }
-        },
-        {
-          "onCreate": {
-            "id": "timestampNow",
-            "kind": "generator",
-            "params": {
-              "precision": 3
-            }
-          },
-          "onUpdate": {
-            "id": "timestampNow",
-            "kind": "generator",
-            "params": {
-              "precision": 3
-            }
-          },
-          "ref": {
-            "entry": "User",
+            "entry": "Note",
             "field": "updatedAt",
             "namespace": "public"
           }
