@@ -44,10 +44,10 @@
 * [x] `revalidatePath('/')` によるデータ更新後のキャッシュ再検証と画面反映の確認
 
 ### Phase 4: Client Components の分離と UX 改善
-* [ ] `src/components/NoteForm.tsx`（`'use client'`）の切り出しと送信状態制御
-* [ ] `src/components/NoteList.tsx` / `NoteItem.tsx`（`'use client'`）によるキーワード・タグ絞り込み、インライン編集の実装
-* [ ] `loading.tsx`（ストリーミング UI）および `error.tsx`（エラーバウンダリ）の配置
-* [ ] 実検証を通じて得た知見・Nuxt 比較メモの `LEARNING.md` への反映
+* [x] `src/components/NoteForm.tsx`（`'use client'`）の切り出しと送信状態制御
+* [x] `src/components/NoteList.tsx` / `NoteItem.tsx`（`'use client'`）によるキーワード・タグ絞り込み、インライン編集の実装
+* [x] `loading.tsx`（ストリーミング UI）および `error.tsx`（エラーバウンダリ）の配置
+* [x] 実検証を通じて得た知見・Nuxt 比較メモの `LEARNING.md` への反映
 
 ---
 
