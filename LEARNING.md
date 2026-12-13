@@ -102,3 +102,42 @@ npm run lint
 npm run build         # / が Partial Prerender で出力されること
 npm run start         # http://localhost:3000
 ```
+
+---
+
+## 6. 運用中に遭遇した実障害・誤検知（実機で切り分けたもの）
+
+### 6.1 DB コンテナ Exited — `GET /` は 200 なのに一覧だけ永久スケルトン
+
+Phase 4 稼働中に実際に発生した障害。症状が紛らわしいので手順ごと記録する。
+
+* `GET /` は常に **200（10〜20 秒）** を返す。静的シェルは完結するためステータスコードでは異常に気づけない。
+* dev サーバーのターミナルに `SqlConnectionError: Connection terminated due to connection timeout`（`prismaTableExists` 付近）が大量出力される。
+* ブラウザでは **動的ホール（`<Suspense>` fallback）がスケルトンのまま固定**され、ノート一覧がいつまでも届かない。`error.tsx` も発火しない。
+
+切り分け手順（はまった順に潰す）:
+
+1. スケルトンが解消しない → ターミナルのエラーを確認（このケースでは pg アダプタのプール接続タイムアウト）
+2. `podman ps -a` → **`nextjs-notes-db` が Exited (0)（約 24 時間前）**。WSL 再起動後はコンテナが自動復帰しないのが原因
+3. `podman start nextjs-notes-db` → healthy 確認 → そのまま curl で動的ホールの解決（一覧テキスト出現）を確認
+
+予防策: `compose.yml` に `restart: unless-stopped` を設定すればホスト起動時に跟随する（今回は実施せず、設定変更時の注意として記録のみ）。開発開始時に `podman compose up -d` を習慣化するのでも十分。
+
+### 6.2 hydration 警告 — ブラウザ拡張による誤検知（アプリコードは無罪と確認済み）
+
+dev サーバーターミナルに Next がブラウザのコンソールエラーを転送する形で「A tree hydrated but some attributes …」が出た際の切り分け。**対照実験で拡張機能由来と確定**した。
+
+| 検証条件 | hydration 警告 |
+| --- | --- |
+| ヘッドレス chromium（拡張なし）初回 + リロード ×2、データあり | **0 件** |
+| ヘッドレス chromium 3 ロード、DB 停止時（6.1 の状態） | **0 件** |
+| 実 Chrome 通常モード | 警告あり |
+| 実 Chrome シークレットモード（拡張無効） | **0 件** |
+
+アプリ側のハイドレーションは決定論的であることも確認済み。日付表示は `toLocaleString('ja-JP', { timeZone: 'Asia/Tokyo' })` と locale / timeZone を明示しており、ヘッドレスの実測 DOM ではサーバー出力と同一の文字列でそのままハイドレートされた（警告文の定型にある「日付ロケールのズレ」に該当しない）。この種の警告は dev 環境専用で、本番ビルドでは発生しない。
+
+教訓:
+
+* hydration 警告はまず **拡張なしの環境（ヘッドレス / シークレット）で再現確認**してからアプリ側を疑う
+* コピペされた警告文は定型 part のみで診断価値が薄い。**直後に続く不一致要素の差分（タグ・属性・値）が本題**なので、そこを採取する
+* ヘッドレスでの再現手順: playwright をプロジェクト外（`/tmp` 配下など）にインストールし、`console` ハンドラで引数を `outerHTML` までシリアライズして保存すれば React 19 の差分出力をそのまま拾える
