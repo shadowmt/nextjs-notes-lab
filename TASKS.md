@@ -53,6 +53,7 @@
 * [x] `npm test` による Vitest 実行コマンドの追加
 * [x] Husky の pre-commit フックで lint とテストを実行
 * [x] GitHub Actions の push workflow で lint とテストを実行
+* [x] npm audit で検出された `tar` の高 severity 脆弱性を依存 override で修正（上流の依存指定が修正されるまでの暫定対応）
 
 ---
 
