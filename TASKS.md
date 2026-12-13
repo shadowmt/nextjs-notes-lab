@@ -61,6 +61,8 @@
 * [x] CI の push 対象を `main` に限定し、PR 内の古い実行をキャンセルして重複チェックを抑制
 * [x] TypeScript チェック前に `next typegen` でルート型を生成し、クリーン環境での `LayoutProps` エラーを修正
 * [x] TypeScript 6.0.3 単独に更新し、TypeScript 7 との併用を解消
+* [x] Tailwind CSS と `@tailwindcss/turbopack` の更新を同時提案する Dependabot グループを設定
+* [x] Node.js 24 と互換な `@types/node` 24 系、および lint 対応済みの TypeScript 6 を維持するため、未対応のメジャー更新を一時抑制
 
 ---
 
