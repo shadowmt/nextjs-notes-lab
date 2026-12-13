@@ -1,5 +1,7 @@
 import bcrypt from 'bcryptjs';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { UNEXPECTED_ERROR_MESSAGE } from '../../../lib/actionError';
 
 interface UserRow {
   id: number;
@@ -248,5 +250,68 @@ describe('logoutAction', () => {
     expect(h.deleteSession).toHaveBeenCalledTimes(1);
     expect(h.redirect).toHaveBeenCalledWith('/login');
     expectRedirectPropagated(error);
+  });
+});
+
+// DB 障害（切断・制約違反等）を認証失敗と同一の文言に見せてはいけない。
+// 認証失敗の汎用メッセージ（アカウント列挙防止用）に偽装すると、障害に気づけず
+// ユーザーに誤った再試行を促すうえ、サーバーログとの対応も取れない。
+// 従って DB 障害は UNEXPECTED_ERROR_MESSAGE、認証失敗は従来どおりの汎用メッセージでなければならない。
+describe('予期しない DB エラーは認証失敗の文言と区別し、生情報を漏らさない', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    // console.error の spy を元へ戻す（vi.fn() モックは restore 対象ではないので既存セットアップは無影響）。
+    vi.restoreAllMocks();
+  });
+
+  it('registerAction: User.create が reject されても制約名を漏らさず汎用メッセージを返す', async () => {
+    const injected = new Error(
+      'Foreign key constraint violated on the constraint `User_pkey` (P2003)',
+    );
+    h.userCreate.mockRejectedValue(injected);
+
+    const result = await registerAction({ email: 'dbfail@example.com', password: 'password123' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toContain('Foreign key');
+    expect(result.error.message).not.toContain('P2003');
+    expect(result.error.message).not.toContain('User_pkey');
+    // 生エラーは捨てるのではなくサーバーログへ出す（第 2 引数に注入した Error そのもの）。
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), injected);
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+
+  it('loginAction: User 検索が reject されても認証失敗メッセージに偽装せず、接続情報を漏らさない', async () => {
+    const injected = new Error('connect ECONNREFUSED 127.0.0.1:5432');
+    h.userWhere.mockImplementation(() => ({
+      first: vi.fn(async () => {
+        throw injected;
+      }),
+    }));
+
+    const result = await loginAction({ email: 'victim@example.com', password: 'password123' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    // 認証失敗（未知メール／パスワード誤り）と同一にしてはいけない。
+    expect(result.error.message).not.toBe('メールアドレスまたはパスワードが正しくありません');
+    expect(result.error.message).not.toContain('ECONNREFUSED');
+    expect(result.error.message).not.toContain('5432');
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), injected);
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.redirect).not.toHaveBeenCalled();
   });
 });
