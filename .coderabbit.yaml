@@ -1,0 +1,46 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "ja-JP"
+
+reviews:
+  profile: "chill"
+  path_filters:
+    - "!.agents/**"
+    - "!.claude/**"
+    - "!.cursor/**"
+    - "!.devin/**"
+    - "!.omo/**"
+    - "!src/prisma/contract.d.ts"
+    - "!src/prisma/contract.json"
+    - "!src/prisma/ops.json"
+    - "!src/prisma/migration.json"
+    - "!migrations/**/*.json"
+    - "!migrations/snapshots/**"
+  path_instructions:
+    - path: "src/prisma/**"
+      instructions: >-
+        このプロジェクトは Prisma ORM 8（@prisma/orm-postgres）を使用しています。
+        schema.prisma / prisma generate / @prisma/client は不使用なので、これらを使う修正案は提案しないでください。
+        スキーマ定義は src/prisma/contract.prisma、コード生成は npx prisma contract emit です。
+        contract.json / contract.d.ts / ops.json / migration.json は生成物です。
+        日時フィールドは createdAt DateTime @default(now()) @onCreate(now())、updatedAt temporal.UpdatedAt を使用します。
+    - path: "src/app/actions/**/*.ts"
+      instructions: >-
+        Server Actions は src/lib/session.ts の getSession() を使用してください。
+        未認証時は例外やリダイレクトではなく { ok: false, error: { message: '認証が必要です' } } を返し、DB クエリを発行しないでください。
+        所有者データの where 条件には必ず authorId: session.userId を含めてください。
+        他人所有の ID と存在しない ID は、同一メッセージ・同一処理経路で失敗させてください。
+        データを変更後は revalidatePath を呼び出してください。入力は Zod で検証し、any と @ts-ignore / @ts-expect-error は禁止です。
+  auto_review:
+    enabled: true
+    drafts: false
+  tools:
+    markdownlint:
+      enabled: false
+    prismaLint:
+      enabled: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
