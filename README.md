@@ -81,3 +81,14 @@ npm run dev
 
 ブラウザで `http://localhost:3000` にアクセスすると動作確認ができます。
 
+## 品質チェック
+
+```bash
+npm run lint
+npm test
+```
+
+Husky により、コミット前に lint とテストが自動実行されます。GitHub Actions でも push ごとに同じチェックを実行します。
+
+`npm install` の `prepare` 処理は、このリポジトリの `core.hooksPath` を `.husky/_` に設定します。グローバル Git 設定で別の `core.hooksPath`（例: `~/.git-hooks`）を指定している場合、そのグローバルフックはこのリポジトリでは実行されません。グローバル設定自体は変更されません。
+

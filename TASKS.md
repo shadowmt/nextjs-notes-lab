@@ -49,6 +49,11 @@
 * [x] `loading.tsx`（ストリーミング UI）および `error.tsx`（エラーバウンダリ）の配置
 * [x] 実検証を通じて得た知見・Nuxt 比較メモの `LEARNING.md` への反映
 
+### Phase 5: 品質チェックの自動化
+* [x] `npm test` による Vitest 実行コマンドの追加
+* [x] Husky の pre-commit フックで lint とテストを実行
+* [x] GitHub Actions の push workflow で lint とテストを実行
+
 ---
 
 ## 3. 主要な設計判断と根拠
