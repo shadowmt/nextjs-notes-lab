@@ -1,0 +1,252 @@
+import bcrypt from 'bcryptjs';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+interface UserRow {
+  id: number;
+  email: string;
+  passwordHash: string;
+  name: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+/** User.create に渡された引数（createSession の引数検証にも使う）。 */
+interface CreateUserArg {
+  email: string;
+  passwordHash: string;
+  name: string | null;
+}
+
+interface State {
+  users: UserRow[];
+}
+
+const state: State = { users: [] };
+
+// redirect は Next.js では NEXT_REDIRECT 例外を投げる。sentinel 例外を投げることで
+// 「redirect が呼ばれたこと」を検出し、かつ呼び出し側が try/catch で例外を
+// 握りつぶしていないことを証明する。
+const REDIRECT_SENTINEL = 'NEXT_REDIRECT_SENTINEL';
+
+const h = vi.hoisted(() => ({
+  userWhere: vi.fn<(criteria: { email: string }) => { first: () => Promise<UserRow | null> }>(),
+  userCreate: vi.fn<(input: CreateUserArg) => Promise<UserRow>>(),
+  createSession: vi.fn<(user: { userId: number; email: string }) => Promise<void>>(),
+  deleteSession: vi.fn<() => Promise<void>>(),
+  redirect: vi.fn<(url: string) => never>(),
+}));
+
+vi.mock('../../../lib/prisma', () => ({
+  db: {
+    orm: {
+      public: {
+        User: { where: h.userWhere, create: h.userCreate },
+      },
+    },
+  },
+}));
+
+vi.mock('../../../lib/session', () => ({
+  SESSION_COOKIE_NAME: 'notes_session',
+  createSession: h.createSession,
+  deleteSession: h.deleteSession,
+}));
+
+vi.mock('next/navigation', () => ({
+  redirect: h.redirect,
+}));
+
+import { loginAction, logoutAction, registerAction } from '../authActions';
+
+let clock = 100;
+
+function newUserRow(
+  overrides: Partial<UserRow> & Pick<UserRow, 'id' | 'email' | 'passwordHash'>,
+): UserRow {
+  return {
+    name: null,
+    createdAt: new Date('2026-01-01T00:00:00Z'),
+    updatedAt: new Date('2026-01-01T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+/** アクションが投げた例外（redirect sentinel 想定）を捕捉して返す。呼出側が握りつぶさない検証に使う。 */
+async function captureError(action: () => Promise<unknown>): Promise<unknown> {
+  try {
+    await action();
+  } catch (error) {
+    return error;
+  }
+  return null;
+}
+
+/** redirect が sentinel 例外を外に伝播させた（＝握りつぶしていない）ことを検証する。 */
+function expectRedirectPropagated(error: unknown): void {
+  expect(error).toBeInstanceOf(Error);
+  expect(error instanceof Error ? error.message : '').toBe(REDIRECT_SENTINEL);
+}
+
+/** User.create の最初の呼び出し引数を型安全に取り出す。未呼び出しなら失敗させる。 */
+function firstCreateCall(): CreateUserArg {
+  const call = h.userCreate.mock.calls[0];
+  if (call === undefined) {
+    throw new Error('User.create が呼ばれていません');
+  }
+  return call[0];
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  state.users = [];
+  clock = 100;
+
+  h.userWhere.mockImplementation((criteria: { email: string }) => ({
+    first: vi.fn(async () => state.users.find((user) => user.email === criteria.email) ?? null),
+  }));
+  h.userCreate.mockImplementation(async (input: CreateUserArg) => {
+    clock += 1;
+    const row: UserRow = {
+      id: clock,
+      email: input.email,
+      passwordHash: input.passwordHash,
+      name: input.name,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      updatedAt: new Date('2026-01-01T00:00:00Z'),
+    };
+    state.users.push(row);
+    return row;
+  });
+
+  // Next.js の redirect は例外を投げる。sentinel を投げて呼び出しを検出する。
+  h.redirect.mockImplementation(() => {
+    throw new Error(REDIRECT_SENTINEL);
+  });
+});
+
+describe('registerAction', () => {
+  it('メールは trim・小文字化し、bcrypt ハッシュでユーザーを作成し、createSession と redirect("/") を呼ぶ', async () => {
+    const password = 'password123';
+
+    const error = await captureError(() =>
+      registerAction({ email: '  Alice@Example.COM  ', password, name: '  Alice  ' }),
+    );
+
+    expectRedirectPropagated(error);
+
+    const arg = firstCreateCall();
+    expect(arg.email).toBe('alice@example.com');
+    expect(arg.name).toBe('Alice');
+    expect(arg.passwordHash).not.toBe(password);
+    expect(await bcrypt.compare(password, arg.passwordHash)).toBe(true);
+
+    const created = state.users[0];
+    if (created === undefined) {
+      throw new Error('ユーザーが作成されていません');
+    }
+    expect(h.createSession).toHaveBeenCalledWith({
+      userId: created.id,
+      email: 'alice@example.com',
+    });
+    expect(h.redirect).toHaveBeenCalledWith('/');
+  });
+
+  it('既存のメールアドレスは fieldErrors.email を返し、User.create / createSession / redirect を呼ばない', async () => {
+    state.users.push(newUserRow({ id: 1, email: 'taken@example.com', passwordHash: 'hash' }));
+
+    const result = await registerAction({
+      email: 'Taken@Example.com',
+      password: 'password123',
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.fieldErrors?.['email']).toBeDefined();
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+
+  it('不正メール / 7文字以下 / 73文字以上のパスワードはバリデーションエラーとし User.create を呼ばない', async () => {
+    const badEmail = await registerAction({ email: 'not-an-email', password: 'password123' });
+    expect(badEmail.ok).toBe(false);
+    if (!badEmail.ok) {
+      expect(badEmail.error.fieldErrors?.['email']).toBeDefined();
+    }
+
+    const tooShort = await registerAction({ email: 'a@b.co', password: 'p'.repeat(7) });
+    expect(tooShort.ok).toBe(false);
+    if (!tooShort.ok) {
+      expect(tooShort.error.fieldErrors?.['password']).toBeDefined();
+    }
+
+    const tooLong = await registerAction({ email: 'a@b.co', password: 'p'.repeat(73) });
+    expect(tooLong.ok).toBe(false);
+    if (!tooLong.ok) {
+      expect(tooLong.error.fieldErrors?.['password']).toBeDefined();
+    }
+
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+  });
+
+  it('name が空白のみの場合は null として保存する', async () => {
+    await captureError(() =>
+      registerAction({ email: 'n@e.co', password: 'password123', name: '   ' }),
+    );
+
+    expect(firstCreateCall().name).toBeNull();
+  });
+});
+
+describe('loginAction', () => {
+  it('パスワード一致で createSession と redirect("/") を呼ぶ', async () => {
+    const hash = await bcrypt.hash('password123', 4);
+    state.users.push(newUserRow({ id: 10, email: 'bob@example.com', passwordHash: hash }));
+
+    const error = await captureError(() =>
+      loginAction({ email: 'bob@example.com', password: 'password123' }),
+    );
+
+    expectRedirectPropagated(error);
+    expect(h.createSession).toHaveBeenCalledWith({ userId: 10, email: 'bob@example.com' });
+    expect(h.redirect).toHaveBeenCalledWith('/');
+  });
+
+  it('未知メールとパスワード誤りは同一の汎用メッセージを返す', async () => {
+    const hash = await bcrypt.hash('password123', 4);
+    state.users.push(newUserRow({ id: 11, email: 'carol@example.com', passwordHash: hash }));
+
+    const unknown = await loginAction({ email: 'ghost@example.com', password: 'password123' });
+    const wrong = await loginAction({ email: 'carol@example.com', password: 'wrongpass999' });
+
+    expect(unknown.ok).toBe(false);
+    expect(wrong.ok).toBe(false);
+    if (unknown.ok || wrong.ok) {
+      throw new Error('both results should be failures');
+    }
+    expect(unknown.error.message).toBe('メールアドレスまたはパスワードが正しくありません');
+    expect(unknown.error.message).toBe(wrong.error.message);
+  });
+
+  it('未知メールでは User.create も createSession も呼ばない', async () => {
+    const result = await loginAction({ email: 'nobody@example.com', password: 'password123' });
+
+    expect(result.ok).toBe(false);
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+});
+
+describe('logoutAction', () => {
+  it('deleteSession を呼んで redirect("/login") する', async () => {
+    const error = await captureError(() => logoutAction());
+
+    expect(h.deleteSession).toHaveBeenCalledTimes(1);
+    expect(h.redirect).toHaveBeenCalledWith('/login');
+    expectRedirectPropagated(error);
+  });
+});
