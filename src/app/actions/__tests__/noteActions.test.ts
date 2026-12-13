@@ -31,13 +31,28 @@ interface State {
 const state: State = { tags: [], notes: [], updateCalls: [], deleteCalls: [] };
 
 const SESSION_USER_ID = 9;
+// セッションユーザー（自分）が所有していないノートの所有者 ID。
+const OTHER_USER_ID = 777;
+
+interface NoteWhereCriteria {
+  id: number;
+  authorId: number;
+}
+
+/**
+ * Note.where のモック条件。id だけでなく authorId も照合するため、
+ * 実装が authorId を渡し忘れる（＝他人のノートを触る）とヒットしなくなる。
+ */
+function matchOwned(criteria: NoteWhereCriteria): (note: NoteRow) => boolean {
+  return (note) => note.id === criteria.id && note.authorId === criteria.authorId;
+}
 
 const h = vi.hoisted(() => ({
   noteCreate: vi.fn(),
   tagCreate: vi.fn(),
   noteWhere: vi.fn(),
   tagWhere: vi.fn(),
-  verifySession: vi.fn(),
+  getSession: vi.fn(),
 }));
 
 vi.mock('../../../lib/prisma', () => ({
@@ -53,7 +68,7 @@ vi.mock('../../../lib/prisma', () => ({
 
 vi.mock('../../../lib/session', () => ({
   SESSION_COOKIE_NAME: 'notes_session',
-  verifySession: h.verifySession,
+  getSession: h.getSession,
 }));
 
 const revalidatePath = vi.hoisted(() => vi.fn());
@@ -88,7 +103,7 @@ beforeEach(() => {
   state.updateCalls = [];
   state.deleteCalls = [];
 
-  h.verifySession.mockResolvedValue({ userId: SESSION_USER_ID, email: 'tester@example.com' });
+  h.getSession.mockResolvedValue({ userId: SESSION_USER_ID, email: 'tester@example.com' });
 
   h.noteCreate.mockImplementation(
     async (input: {
@@ -115,23 +130,24 @@ beforeEach(() => {
     state.tags.push(tag);
     return tag;
   });
-  h.noteWhere.mockImplementation((criteria: { id: number }) => ({
-    first: vi.fn(async () => state.notes.find((n) => n.id === criteria.id) ?? null),
+  h.noteWhere.mockImplementation((criteria: NoteWhereCriteria) => ({
+    first: vi.fn(async () => state.notes.find(matchOwned(criteria)) ?? null),
     update: vi.fn(async (patch: Record<string, unknown>) => {
-      state.updateCalls.push({ id: criteria.id, patch });
-      const note = state.notes.find((n) => n.id === criteria.id);
+      const note = state.notes.find(matchOwned(criteria));
       if (note === undefined) {
         return null;
       }
+      state.updateCalls.push({ id: criteria.id, patch });
       Object.assign(note, patch);
       return note;
     }),
     delete: vi.fn(async () => {
-      state.deleteCalls.push({ id: criteria.id });
-      const index = state.notes.findIndex((n) => n.id === criteria.id);
-      if (index >= 0) {
-        state.notes.splice(index, 1);
+      const index = state.notes.findIndex(matchOwned(criteria));
+      if (index < 0) {
+        return;
       }
+      state.deleteCalls.push({ id: criteria.id });
+      state.notes.splice(index, 1);
     }),
   }));
   h.tagWhere.mockImplementation((criteria: { name: string }) => ({
@@ -232,6 +248,23 @@ describe('createNoteAction', () => {
     expect(exactly.ok).toBe(true);
     expect(h.noteCreate).toHaveBeenCalledTimes(1);
   });
+
+  it('未認証（セッションなし）は「認証が必要です」を返し、DB も revalidatePath も呼ばない', async () => {
+    h.getSession.mockResolvedValue(null);
+
+    const result = await createNoteAction({ title: 'x', content: 'y', tagName: 'tagZ' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe('認証が必要です');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
 });
 
 describe('updateNoteAction', () => {
@@ -297,6 +330,47 @@ describe('updateNoteAction', () => {
     }
     expect(revalidatePath).not.toHaveBeenCalled();
   });
+
+  it('未認証（セッションなし）は「認証が必要です」を返し、DB も revalidatePath も呼ばない', async () => {
+    state.notes.push(newNoteRow({ id: 20 }));
+    h.getSession.mockResolvedValue(null);
+
+    const result = await updateNoteAction({ id: 20, title: 'x' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe('認証が必要です');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('他ユーザー所有の ID は失敗を返し、更新も revalidatePath も行わない', async () => {
+    const otherOwned = newNoteRow({ id: 21, authorId: OTHER_USER_ID, title: '他人のノート', content: '秘密' });
+    state.notes.push(otherOwned);
+
+    const result = await updateNoteAction({ id: 21, title: '書き換え', content: 'evil' });
+    const unknownId = await updateNoteAction({ id: 998, title: '書き換え' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    if (unknownId.ok) {
+      throw new Error('expected failure result');
+    }
+    // 他人のノートの存在を判別させないため、未知 ID と同一の応答にする。
+    expect(result.error).toEqual(unknownId.error);
+    expect(h.noteWhere).toHaveBeenCalledWith({ id: 21, authorId: SESSION_USER_ID });
+    expect(state.updateCalls).toHaveLength(0);
+    expect(otherOwned.title).toBe('他人のノート');
+    expect(otherOwned.content).toBe('秘密');
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
 });
 
 describe('togglePinNoteAction', () => {
@@ -326,6 +400,46 @@ describe('togglePinNoteAction', () => {
     const result = await togglePinNoteAction(999);
 
     expect(result.ok).toBe(false);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('未認証（セッションなし）は「認証が必要です」を返し、DB も revalidatePath も呼ばない', async () => {
+    state.notes.push(newNoteRow({ id: 30 }));
+    h.getSession.mockResolvedValue(null);
+
+    const result = await togglePinNoteAction(30);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe('認証が必要です');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('他ユーザー所有の ID は失敗を返し、ピン留めを反転しない', async () => {
+    const otherOwned = newNoteRow({ id: 31, authorId: OTHER_USER_ID, isPinned: false });
+    state.notes.push(otherOwned);
+
+    const result = await togglePinNoteAction(31);
+    const unknownId = await togglePinNoteAction(997);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    if (unknownId.ok) {
+      throw new Error('expected failure result');
+    }
+    // 他人のノートの存在を判別させないため、未知 ID と同一の応答にする。
+    expect(result.error).toEqual(unknownId.error);
+    expect(h.noteWhere).toHaveBeenCalledWith({ id: 31, authorId: SESSION_USER_ID });
+    expect(state.updateCalls).toHaveLength(0);
+    expect(otherOwned.isPinned).toBe(false);
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
@@ -358,6 +472,46 @@ describe('deleteNoteAction', () => {
       throw new Error('expected failure result');
     }
     expect(result.error.fieldErrors?.['id']).toBeDefined();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('未認証（セッションなし）は「認証が必要です」を返し、DB も revalidatePath も呼ばない', async () => {
+    state.notes.push(newNoteRow({ id: 40 }));
+    h.getSession.mockResolvedValue(null);
+
+    const result = await deleteNoteAction(40);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe('認証が必要です');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('他ユーザー所有の ID は失敗を返し、削除も revalidatePath も行わない', async () => {
+    const otherOwned = newNoteRow({ id: 41, authorId: OTHER_USER_ID });
+    state.notes.push(otherOwned);
+
+    const result = await deleteNoteAction(41);
+    const unknownId = await deleteNoteAction(996);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    if (unknownId.ok) {
+      throw new Error('expected failure result');
+    }
+    // 他人のノートの存在を判別させないため、未知 ID と同一の応答にする。
+    expect(result.error).toEqual(unknownId.error);
+    expect(h.noteWhere).toHaveBeenCalledWith({ id: 41, authorId: SESSION_USER_ID });
+    expect(state.deleteCalls).toHaveLength(0);
+    expect(state.notes.map((note) => note.id)).toContain(41);
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });

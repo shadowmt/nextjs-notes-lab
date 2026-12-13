@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
 import { db } from '../../lib/prisma';
-import { verifySession } from '../../lib/session';
+import { getSession } from '../../lib/session';
 
 /** Server Actions 共通の結果型。成功時は data、失敗時は error を運ぶ。 */
 export type ActionResult<T = void> =
@@ -36,6 +36,10 @@ const updateNoteSchema = noteFieldsSchema.extend({
 const noteIdSchema = z.object({
   id: z.number().int().positive('ID が不正です'),
 });
+
+// 他人のノートの存在を判別させないため、未知 ID と他ユーザー所有 ID で同一メッセージを返す。
+const NOTE_NOT_FOUND_MESSAGE = 'ノートが見つかりません';
+const AUTH_REQUIRED_MESSAGE = '認証が必要です';
 
 function toValidationError(error: z.ZodError): Extract<ActionResult<unknown>, { ok: false }> {
   const fieldErrors: Record<string, string[]> = {};
@@ -80,9 +84,11 @@ export async function createNoteAction(input: CreateNoteInput): Promise<ActionRe
   if (!parsed.success) {
     return toValidationError(parsed.error);
   }
-  // verifySession() は無効時に redirect()（NEXT_REDIRECT 例外）を投げるため、
-  // 以下の try/catch の外で呼んで例外を伝播させる。
-  const session = await verifySession();
+  // 未認証は redirect せず ActionResult の失敗で返す（getSession は null を返すだけ）。
+  const session = await getSession();
+  if (session === null) {
+    return toFailure(AUTH_REQUIRED_MESSAGE);
+  }
   try {
     const note = await db.orm.public.Note.create({
       title: parsed.data.title,
@@ -103,18 +109,23 @@ export async function updateNoteAction(input: UpdateNoteInput): Promise<ActionRe
     return toValidationError(parsed.error);
   }
   const { id } = parsed.data;
+  const session = await getSession();
+  if (session === null) {
+    return toFailure(AUTH_REQUIRED_MESSAGE);
+  }
+  const ownedBy = { id, authorId: session.userId };
   try {
-    const existing = await db.orm.public.Note.where({ id }).first();
+    const existing = await db.orm.public.Note.where(ownedBy).first();
     if (existing === null) {
-      return toFailure('ノートが見つかりません');
+      return toFailure(NOTE_NOT_FOUND_MESSAGE);
     }
-    const updated = await db.orm.public.Note.where({ id }).update({
+    const updated = await db.orm.public.Note.where(ownedBy).update({
       title: parsed.data.title,
       content: normalizeOptionalText(parsed.data.content),
       tagId: await resolveTagId(parsed.data.tagName),
     });
     if (updated === null) {
-      return toFailure('ノートが見つかりません');
+      return toFailure(NOTE_NOT_FOUND_MESSAGE);
     }
     revalidatePath('/');
     return { ok: true, data: updated };
@@ -128,14 +139,19 @@ export async function togglePinNoteAction(id: number): Promise<ActionResult<Note
   if (!parsedId.success) {
     return toValidationError(parsedId.error);
   }
+  const session = await getSession();
+  if (session === null) {
+    return toFailure(AUTH_REQUIRED_MESSAGE);
+  }
+  const ownedBy = { id, authorId: session.userId };
   try {
-    const existing = await db.orm.public.Note.where({ id }).first();
+    const existing = await db.orm.public.Note.where(ownedBy).first();
     if (existing === null) {
-      return toFailure('ノートが見つかりません');
+      return toFailure(NOTE_NOT_FOUND_MESSAGE);
     }
-    const updated = await db.orm.public.Note.where({ id }).update({ isPinned: !existing.isPinned });
+    const updated = await db.orm.public.Note.where(ownedBy).update({ isPinned: !existing.isPinned });
     if (updated === null) {
-      return toFailure('ノートが見つかりません');
+      return toFailure(NOTE_NOT_FOUND_MESSAGE);
     }
     revalidatePath('/');
     return { ok: true, data: updated };
@@ -149,12 +165,17 @@ export async function deleteNoteAction(id: number): Promise<ActionResult<void>> 
   if (!parsedId.success) {
     return toValidationError(parsedId.error);
   }
+  const session = await getSession();
+  if (session === null) {
+    return toFailure(AUTH_REQUIRED_MESSAGE);
+  }
+  const ownedBy = { id, authorId: session.userId };
   try {
-    const existing = await db.orm.public.Note.where({ id }).first();
+    const existing = await db.orm.public.Note.where(ownedBy).first();
     if (existing === null) {
-      return toFailure('ノートが見つかりません');
+      return toFailure(NOTE_NOT_FOUND_MESSAGE);
     }
-    await db.orm.public.Note.where({ id }).delete();
+    await db.orm.public.Note.where(ownedBy).delete();
     revalidatePath('/');
     return { ok: true, data: undefined };
   } catch (error) {

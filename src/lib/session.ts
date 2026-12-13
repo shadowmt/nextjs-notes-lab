@@ -52,17 +52,17 @@ export async function deleteSession(): Promise<void> {
 }
 
 /**
- * セッション Cookie を検証して SessionUser を返す。
- * Cookie 未設定・署名検証失敗・payload 不正のいずれでも /login へリダイレクトする
- * （null などを返して呼び出し側に分岐させない）。
- * redirect() は NEXT_REDIRECT 例外を投げるため、検証失敗の redirect は try/catch の外で行う。
+ * セッション Cookie を検証して SessionUser を返す。未認証（Cookie 未設定・署名検証失敗・
+ * payload 不正）は例外やリダイレクトではなく null を返す。
+ * React.cache はこの関数のみに掛ける。これで getSession() と verifySession() が
+ * 同一リクエスト内の 1 回の JWT 検証を共有する。
  */
-async function verifySessionUncached(): Promise<SessionUser> {
+const getSessionUncached = cache(async (): Promise<SessionUser | null> => {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE_NAME)?.value;
 
   if (token === undefined) {
-    redirect('/login');
+    return null;
   }
 
   let payload: JWTPayload | null = null;
@@ -75,21 +75,35 @@ async function verifySessionUncached(): Promise<SessionUser> {
   }
 
   if (payload === null) {
-    redirect('/login');
+    return null;
   }
 
   // payload は index signature 経由で unknown。typeof で絞り込み、不正なら無効セッション扱いにする。
   const userId = payload['userId'];
   const email = payload['email'];
   if (typeof userId !== 'number' || typeof email !== 'string') {
-    redirect('/login');
+    return null;
   }
 
   return { userId, email };
+});
+
+/**
+ * セッションユーザーを返す。未認証でも null を返すだけでリダイレクトしない。
+ * Server Actions はこれを使い、例外ではなく ActionResult の失敗を返す。
+ */
+export async function getSession(): Promise<SessionUser | null> {
+  return getSessionUncached();
 }
 
 /**
- * React.cache でラップ済み。同じリクエスト内で複数回（Server Component / 複数呼び出し）
- * 呼ばれても JWT 検証は 1 回だけ実行される。
+ * セッションユーザーを返し、未認証なら /login へリダイレクトする（Server Components 用）。
+ * redirect() は NEXT_REDIRECT 例外を投げるため、try/catch の外で呼ぶ。
  */
-export const verifySession: () => Promise<SessionUser> = cache(verifySessionUncached);
+export const verifySession: () => Promise<SessionUser> = async () => {
+  const session = await getSession();
+  if (session === null) {
+    redirect('/login');
+  }
+  return session;
+};
