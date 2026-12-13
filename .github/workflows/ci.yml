@@ -2,6 +2,10 @@ name: CI
 
 on:
   push:
+  pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   quality:
@@ -19,6 +23,12 @@ jobs:
         run: npm ci
         env:
           HUSKY: 0
+      - name: Emit Prisma contract
+        run: npx prisma contract emit
+        env:
+          DATABASE_URL: postgresql://localhost:5432/ci
+      - name: Check TypeScript types
+        run: npx tsc --noEmit
       - name: Run ESLint
         run: npm run lint
       - name: Run Vitest

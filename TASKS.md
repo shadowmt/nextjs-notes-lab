@@ -55,6 +55,9 @@
 * [x] GitHub Actions の push workflow で lint とテストを実行
 * [x] npm audit で検出された `tar` の高 severity 脆弱性を依存 override で修正（上流の依存指定が修正されるまでの暫定対応）
 * [x] Vitest 設定を `vitest.config.mts` に変更し、Vite の設定ローダー互換性警告を解消
+* [x] npm と GitHub Actions の週次更新を Dependabot で提案
+* [x] push と pull request で Prisma contract emit、TypeScript、ESLint、Vitest を検証
+* [x] 開発 DB の認証情報を `.env` に分離し、認証情報なしで動く GitHub CI を構成
 
 ---
 

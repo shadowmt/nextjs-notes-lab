@@ -65,8 +65,17 @@ flowchart LR
 
 ```bash
 cp .env.example .env
+```
+
+`.env` を編集し、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` にローカル DB 用の値を設定してください。`DATABASE_URL` にも同じ値を使った接続 URL を設定します（ユーザー名やパスワードに URL で予約された文字が含まれる場合はパーセントエンコードしてください）。`.env` は Git 管理対象外で、`.env.example` は値を含まないテンプレートとして管理します。
+
+設定後、データベースを起動します。
+
+```bash
 podman compose up -d
 ```
+
+PostgreSQL の初期化後に認証情報を変更しても、既存の `postgres_data` ボリュームには反映されません。開発 DB を作り直す場合は必要なデータを退避してからボリュームを別途削除してください。
 
 *(※ Docker 環境の場合は `docker compose up -d` を実行してください)*
 
@@ -91,4 +100,14 @@ npm test
 Husky により、コミット前に lint とテストが自動実行されます。GitHub Actions でも push ごとに同じチェックを実行します。
 
 `npm install` の `prepare` 処理は、このリポジトリの `core.hooksPath` を `.husky/_` に設定します。グローバル Git 設定で別の `core.hooksPath`（例: `~/.git-hooks`）を指定している場合、そのグローバルフックはこのリポジトリでは実行されません。グローバル設定自体は変更されません。
+
+## Dependabot
+
+Dependabot は npm パッケージと GitHub Actions を週次で確認し、更新をプルリクエストとして提案します。更新 PR では GitHub Actions が Prisma contract emit、TypeScript、ESLint、Vitest を実行します。更新内容と CI の結果を手動で確認してからマージし、自動マージは行いません。
+
+GitHub リポジトリの **Settings → Code security and analysis** で Dependabot alerts と Dependabot security updates を有効にしてください。PR のマージ前に検査が必須となるよう、ブランチ保護ルールまたは ruleset の required status checks に **Lint and test** を設定してください。これらの GitHub 側設定はリポジトリ設定画面で別途適用します。
+
+GitHub Actions の Prisma contract emit は DB に接続しないため、CI 用に認証情報を登録する必要はありません。
+
+`package.json` の `@mapbox/node-pre-gyp` 向け `tar` override は暫定対応です。Dependabot の提案や上流の依存更新を定期的に確認し、上流で修正された後に override を安全に削除できるか検証してください。
 

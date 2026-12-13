@@ -66,11 +66,13 @@ export default definePrismaConfig({
 });
 ```
 
-Notice the `DATABASE_URL` above? It's defined in your [`.env`](./.env) file:
+Notice the `DATABASE_URL` above? It's defined in your [`.env`](./.env) file. Set it to the connection URL for your local PostgreSQL instance; the example template is [`.env.example`](./.env.example):
 
 ```env
 DATABASE_URL=
 ```
+
+When using the provided Compose setup, also set `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` in `.env`, and keep the connection URL consistent with those values. Do not commit `.env` or real credentials.
 
 You can customize how your environment variables are loaded by changing or removing the `import 'dotenv/config'` line.
 
