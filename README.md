@@ -15,25 +15,32 @@ Next.js（App Router）と Prisma ORM 8、PostgreSQL 18 を用いたフルスタ
 
 * **AGENTS.md** — AI エージェント向けの設計方針・TypeScript / Next.js / Prisma 8 コーディング規約
 * **TASKS.md** — データベーススキーマ設計、フェーズ別構築記録、設計判断の根拠
-* **LEARNING.md** — Nuxt.js との設計比較、Prisma 8 / PostgreSQL 18 検証時のハマりどころ・運用ナレッジ集
+* **LEARNING.md** — 用語解説（Phase 2〜6 で使う専門用語の定義）、Nuxt.js との設計比較、Prisma 8 / PostgreSQL 18 検証時のハマりどころ・運用ナレッジ集
 
 ## アーキテクチャ概要
 
-データベース操作をクライアント側に一切露出させず、Next.js のサーバーサイド層（Server Components / Server Actions）から Prisma ORM 8 経由で PostgreSQL 18 にアクセスする単方向データフロー構成をとっています。
+データベース操作をクライアント側に一切露出させず、Next.js のサーバーサイド層（Server Components / Server Actions）から Prisma ORM 8 経由で PostgreSQL 18 にアクセスする単方向データフロー構成をとっています。認証は `AUTH_SECRET` で署名した HS256 JWT を httpOnly Cookie に格納して状態を持たせ、**認可は Server Component と Server Action の両方で自前で行う**設計です（`src/proxy.ts` は Cookie の有無だけをを見る軽量ガードで、実効的な認可判定は置きません）。
 
 ```mermaid
 flowchart LR
-    Browser[ブラウザ] -->|画面表示リクエスト| RSC[Next.js Server Components]
+    Browser[ブラウザ] -->|画面表示リクエスト| Proxy
     Browser -->|フォーム送信 / 更新| SA[Next.js Server Actions]
     Browser <-->|UI操作 / 状態更新| CC[Client Components]
 
     subgraph NextApp [nextjs-notes-lab : Next.js 16 App Router]
-        RSC
+        Proxy[Proxy（src/proxy.ts／Cookie の有無のみ）]
+        Login[ログイン・新規登録（/login）]
+        RSC[Next.js Server Components]
         SA
         CC
+        Session[session.ts（JWT 署名・検証）]
         Prisma[Prisma ORM 8 Client]
-        RSC -->|初期データ取得| Prisma
-        SA -->|CRUD / トランザクション| Prisma
+        Proxy -->|Cookie あり| RSC
+        Proxy -->|Cookie なし| Login
+        RSC -->|verifySession で認可| Session
+        SA -->|getSession で認可| Session
+        RSC -->|初期データ取得（作者別）| Prisma
+        SA -->|CRUD（所有者スコープ）| Prisma
         SA -.->|revalidatePath| RSC
     end
 
@@ -45,14 +52,17 @@ flowchart LR
 * **Frontend / Backend:** Next.js 16 (App Router), React 19, TypeScript
 * **ORM / Database:** Prisma ORM 8 (`contract.prisma`), PostgreSQL 18
 * **Validation:** Zod
+* **Authentication:** `jose`（HS256 署名 JWT ＋ httpOnly Cookie）、`bcryptjs`（パスワードハッシュ）
+* **Testing:** Vitest（Server Actions の TDD）
 * **Styling:** Tailwind CSS
-* **Container Runtime:** Podman / Docker (`compose.yml`)
+* **Container Runtime:** Podman / Docker (`compose.yaml`)
 
 ## 検証を通じて意識した設計ポイント
 
 1. **Server / Client Components の明確な責務分離** — 初期データ取得は Server Component に集約し、検索フィルタやインライン編集などブラウザ操作が必要な末端 UI のみを `'use client'` として分離しています。
 2. **Prisma ORM 8 の契約ベース管理の検証** — `prisma.config.ts` と `src/prisma/contract.prisma` を用いた型生成（`prisma contract emit`）および計画ベースのマイグレーション（`prisma migration plan` → `db migrate`）を検証しています。
 3. **既存知見（Nuxt.js）からの設計マッピング** — データのライフサイクルやサーバー／クライアント境界の考え方を Nuxt.js と対比させ、再現可能なナレッジとして `LEARNING.md` に記録しています。
+4. **認可をサーバー側レイヤーで二重に担保する設計** — 未認証時は Server Action が例外ではなく統一結果型で失敗を返し、DB クエリを発行しません。ノートへのアクセスはすべて `where` を `{ id, authorId }` の所有者スコープにしているため、他人の ID を送っても存在しないのと同じ応答になります。
 
 ## クイックスタート
 
@@ -67,7 +77,13 @@ flowchart LR
 cp .env.example .env
 ```
 
-`.env` を編集し、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` にローカル DB 用の値を設定してください。`DATABASE_URL` にも同じ値を使った接続 URL を設定します（ユーザー名やパスワードに URL で予約された文字が含まれる場合はパーセントエンコードしてください）。`.env` は Git 管理対象外で、`.env.example` は値を含まないテンプレートとして管理します。
+`.env` を編集し、`POSTGRES_USER`、`POSTGRES_PASSWORD`、`POSTGRES_DB` にローカル DB 用の値を設定してください。`DATABASE_URL` にも同じ値を使った接続 URL を設定します（ユーザー名やパスワードに URL で予約された文字が含まれる場合はパーセントエンコードしてください）。セッション署名用の `AUTH_SECRET` も必須で、未設定だとログイン操作時にエラーになります。以下でランダムな値を生成して設定してください。
+
+```bash
+openssl rand -base64 32
+```
+
+`.env` は Git 管理対象外で、`.env.example` は値を含まないテンプレートとして管理します。`AUTH_SECRET` を環境ごとに切り替えると、それまでのセッション Cookie はすべて無効になります（再ログインが必要）。
 
 設定後、データベースを起動します。
 
@@ -88,14 +104,20 @@ npx prisma db migrate
 npm run dev
 ```
 
-ブラウザで `http://localhost:3000` にアクセスすると動作確認ができます。
+ブラウザで `http://localhost:3000` にアクセスすると、未認証の場合は `/login` にリダイレクトされます。`/login` のフォームで**新規登録**（メール・パスワード・名前）か既存アカウントでのログインを行うとセッション Cookie が設定され、ノートの一覧・作成・編集・ピン留め・削除が利用できます。右上のログイン中のメールアドレスからログアウトできます。
+
+ログイン後も `/` が表示される場合は `AUTH_SECRET` が設定されているか確認してください（未設定だとセッションの署名・検証ができません）。
 
 ## 品質チェック
 
 ```bash
+npx next typegen
+npx tsc --noEmit
 npm run lint
 npm test
 ```
+
+`npx tsc --noEmit` は `npx next typegen` で生成されたルート型に依存しているため、クリーンな環境では typegen を先に実行しないと `LayoutProps` などで失敗します（GitHub Actions も同じ順序）。
 
 Husky により、コミット前に lint とテストが自動実行されます。GitHub Actions は `main` への push とすべての pull request で Prisma contract emit、Next.js のルート型生成、TypeScript、lint、テストを実行します。作業ブランチへの push は pull request のイベントで検査し、push イベントでの重複実行を避けます。同じ pull request の新しい更新が届くと、古い実行はキャンセルされます。
 

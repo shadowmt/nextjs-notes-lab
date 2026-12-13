@@ -1,6 +1,28 @@
 # LEARNING.md — Next.js 16 / Prisma ORM 8 実測ナレッジ
 
-`nextjs-notes-lab` の Phase 2〜4 で、実際のスレッドビルド・テスト・実行によって確認した挙動のみを記録しています。推測・一般論は含みません。
+`nextjs-notes-lab` の Phase 2〜6 で、実際のスレッドビルド・テスト・実行によって確認した挙動のみを記録しています。推測・一般論は含みません。
+
+---
+
+## 0. 用語解説
+
+本ドキュメント本文中で説明なく使っている用語の定義。一般的な教科書解説ではなく、本リポジトリのコードと実挙動に紐づいた意味で定義する。実体列の見出し番号またはファイルパスに詳細がある。
+
+| 用語 | このリポジトリでの意味 | 実体 |
+| --- | --- | --- |
+| Partial Prerender（PPR） | `page.tsx` は静的シェルとしてビルド時にレンダリングし、DB 依存のセクションだけリクエスト時まで遅延させて仕上げるレンダリング構成。ビルド出力に `/ ... Partial Prerender` と出れば設計通り | 2.1 |
+| 動的ホール | 静的シェルの中でリクエスト時にレンダリングされる `<Suspense>` セクション。DB の解決が進まないとその部分がスケルトンのまま固まる（6.1 の症状） | 2.1 / 6.1 |
+| hydration | サーバーが送出した HTML をブラウザ側でそのまま使い、React がイベント付けを行う工程。サーバーとクライアントの木が食い違うと警告が出る。dev 環境の警告は拡張機能由来の誤検知があり得る（実測） | 6.2 |
+| AsyncIterable | `.all()` の戻り値。配列ではなく同期展開（`[...iterable]`）はできず、`await` または `for await` が必要 | 1.2 |
+| storageHash | `contract.json` のハッシュ値。`migrations/snapshots/<storageHash>/` のスナップショットと `refs/db.json` の適用状態がこれで紐づく | 1.1 |
+| drift（drifted） | `npx prisma db verify` が出る判定。スキーマ契約と DB 実体がずれている状態。初回適用後は `clean` を確認 | 1.1 |
+| cacheComponents | `next.config.ts` のオプション（本リポジトリは `true`）。有効時、`export const dynamic = 'force-dynamic'` はビルドエラーになり、キャッシュ制御がコンポーネント境界の設計に置き換わる | 2.1 / `next.config.ts` |
+| Server Actions | `src/app/actions/` 配下に `'use server'` で宣言する関数。ブラウザのフォーム送信等から直接呼ばれ、DB を更新して `revalidatePath('/')` で反映する。HTTP API は設計しない | 2.2 |
+| `ActionResult<T>` | Server Actions が throw の代わりに成功・失敗を運ぶ共通結果型。`{ ok: true, data }` / `{ ok: false, error }` の判別共用体 | 3 / `src/app/actions/noteActions.ts:10-12` |
+| HS256 署名 JWT | セッション Cookie に入れる署名付き JWT。`AUTH_SECRET` の鍵で HS256 署名（`exp` 7日）し、検証時もアルゴリズムを HS256 に固定 | 7 / `src/lib/session.ts:31-36,70-71` |
+| httpOnly / sameSite | Cookie の属性。`httpOnly: true` はブラウザの JavaScript から読ませない。`sameSite: 'lax'` はサイト横断リクエスト時の送信を制限する | 7 / `src/lib/session.ts:40-41` |
+| lost update | 並行した更新同士が上書きし合う状態。本リポジトリの更新系 Action は `first()` → `update()` の読み直し・書き込み 2 段で、`update` 時に上書き防止条件は付けていない。`togglePinNoteAction` は `isPinned` を読んで反転値を書く形そのもの | `src/app/actions/noteActions.ts:148-152` |
+| IDOR | 直接オブジェクト参照の脆弱性。リクエストの ID を改ざんして他人のデータに触る攻撃。`where` を `id` だけでなく `{ id, authorId }` 複合条件にすることで防止 | 7 / `src/app/actions/noteActions.ts:116` |
 
 ---
 
@@ -141,3 +163,18 @@ dev サーバーターミナルに Next がブラウザのコンソールエラ�
 * hydration 警告はまず **拡張なしの環境（ヘッドレス / シークレット）で再現確認**してからアプリ側を疑う
 * コピペされた警告文は定型 part のみで診断価値が薄い。**直後に続く不一致要素の差分（タグ・属性・値）が本題**なので、そこを採取する
 * ヘッドレスでの再現手順: playwright をプロジェクト外（`/tmp` 配下など）にインストールし、`console` ハンドラで引数を `outerHTML` までシリアライズして保存すれば React 19 の差分出力をそのまま拾える
+
+---
+
+## 7. 認証・セッション（Phase 6 で実測した挙動）
+
+- **NOT NULL 列 `authorId` は既存行ありの追加で PostgreSQL エラー `23502`**: `Note` テーブルに `authorId`（NOT NULL）を追加した際、既存行があると not-null violation（`23502`）でマイグレーションが失敗した。開発 DB の既存ノートを削除してから適用した。（出典: `TASKS.md:79`）
+- **`next typegen` を生成しないとルート型が存在しない**: クリーン環境で `next typegen` によるルート型生成の前に TypeScript チェックを実行すると `LayoutProps` の型エラーになった。（出典: `TASKS.md:80`）
+- **Proxy では Cookie 名の複製が必須**: `src/proxy.ts` は依存モジュールを import できない（CDN 配置を想定する Next.js の制約）ため、`src/lib/session.ts` の `SESSION_COOKIE_NAME` を import せず同じ値の定数として複製している。（出典: `src/proxy.ts:3-5`）
+- **オープンリダイレクト防止でリダイレクト先を固定**: Proxy は遷移元 URL をパラメータに渡さず、リダイレクト先を `/login` 固定にしている。（出典: `src/proxy.ts:10-12`）
+- **Proxy は Cookie の値を見ない**: `notes_session=aaa.bbb.ccc` という不正な値の Cookie でも `GET /` は 200 を返してページ表示は通った（実測）。ただしこの実測は `src/app/page.tsx` が `verifySession()` を呼ぶ**前**の記録で、現状のコードでは同じ不正 Cookie はページ側で検証失敗 → `/login` へリダイレクトする経路になる（ブラウザ実機での再確認は未実施）。いずれにせよ Proxy に実効的な認可は置かず、以下と 8 項目目（ページ / Server Action 側）に置く。（出典: `TASKS.md:109`）
+- **Server Action では `redirect()` を投げない**: 例外が `error.tsx` に流れ、フォームのエラー表示が全消去になる（3 章で実測済み）。そこで未認証でも `null` を返すだけの `getSession()` と、`null` 時のみ `/login` へ redirect する `verifySession()`（Server Components 用）に分離した。JWT 検証本体は `cache()` で包み、`getSession()` / `verifySession()` が同一リクエスト内で 1 回だけ検証する共有構造。`redirect()` は `NEXT_REDIRECT` 例外を投げるため、`verifySession()` の呼び出しは try/catch の外に配置する。（出典: `src/lib/session.ts:54-108` / `TASKS.md:82` / `TASKS.md:103`）
+- **セッション Cookie / JWT の設定**: `jose` で `alg: 'HS256'`・`exp` 7日・`AUTH_SECRET` を `TextEncoder` で変換した `Uint8Array`（文字列は鍵として不可）により署名。Cookie は `httpOnly: true` / `sameSite: 'lax'` / `path: '/'` / `secure` は production のみ・`maxAge` は JWT の `exp` と同一定数で一致させる。検証時は `algorithms: ['HS256']` を固定しアルゴリズム混同攻撃を塞ぐ。`AUTH_SECRET` 未設定なら署名・検証時に即 throw。（出典: `src/lib/session.ts:15-16,22-28,31-46,70-71`）
+- **所有者認可は `{ id, authorId }` 複合条件**: `updateNoteAction` / `togglePinNoteAction` / `deleteNoteAction` の `where` は `id` 単独ではなく `{ id, authorId }`。未認証はバリデーション後の `getSession()` が `null` を返すため、例外にせず `{ ok: false, error: { message: '認証が必要です' } }` を返し、DB 呼び出しはゼロ（テストで `noteWhere` 未呼び出しを検証）。一覧取得側（`src/app/page.tsx`）も `verifySession()` のうえ `where({ authorId })` で作者別に絞る。（出典: `src/app/actions/noteActions.ts:87-91,116,146,172` / `src/app/page.tsx:20,33` / `src/app/actions/__tests__/noteActions.test.ts:252-263`）
+- **テストのモックが `authorId` を照合していないと IDOR テストが空振りする**: `Note.where` のモックが `id` だけ一致だと、実装が `authorId` を渡し忘れる（他人のノートに触る）バグがあっても「他人の ID でも更新できる」状態で green になる。モック側を `note.id === criteria.id && note.authorId === criteria.authorId` の突き合わせに変更し、さらに `toHaveBeenCalledWith({ id, authorId })` で呼び出し条件そのものを固定して Red → Green を確認した（合計 32 件パス）。（出典: `src/app/actions/__tests__/noteActions.test.ts:42-48,133-136,368` / `TASKS.md:86`）
+- **他人所有 ID と未知 IDは同一文言・同一処理経路で失敗させる**: 更新系の失敗は两者とも `NOTE_NOT_FOUND_MESSAGE`（「ノートが見つかりません」）を返し、テストは `expect(result.error).toEqual(unknownId.error)` で応答 object の同一性を固定。応答の違いをノートの存在列挙に利用させない。（出典: `src/app/actions/noteActions.ts:40-41,119-128` / `src/app/actions/__tests__/noteActions.test.ts:366-368` / `TASKS.md:84`）
