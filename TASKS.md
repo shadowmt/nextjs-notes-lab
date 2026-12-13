@@ -15,11 +15,18 @@
   * `content`: String?（本文）
   * `isPinned`: Boolean（ピン留めフラグ・デフォルト `false`）
   * `tagId`: Int?（外部キー・任意）
+  * `authorId`: Int（外部キー・筆者）
   * `createdAt`: `DateTime @default(now()) @onCreate(now())`
   * `updatedAt`: `temporal.UpdatedAt`
 * **Tag（タグ）**
   * `id`: Int（主キー・自動採番）
   * `name`: String（タグ名・ユニーク）
+  * `notes`: `Note[]`
+* **User（ユーザー）**
+  * `id`: Int（主キー・自動採番）
+  * `email`: String（ユニーク）
+  * `passwordHash`: String（bcrypt ハッシュ）
+  * `name`: String?（表示名・任意）
   * `notes`: `Note[]`
 
 ---
@@ -59,6 +66,17 @@
 * [x] push と pull request で Prisma contract emit、TypeScript、ESLint、Vitest を検証
 * [x] 開発 DB の認証情報を `.env` に分離し、認証情報なしで動く GitHub CI を構成
 * [x] CI の push 対象を `main` に限定し、PR 内の古い実行をキャンセルして重複チェックを抑制
+
+### Phase 6: 認証基盤（自前署名 Cookie セッション）
+* [x] `contract.prisma` へ `User` モデルと `Note.author` / `Note.authorId`（`@@index([authorId])`）を追加
+* [x] `npx prisma contract emit` → `npx prisma migration plan --name add_user_auth` → `npx prisma db migrate` → `npx prisma db verify` での DB 反映
+* [x] `src/lib/session.ts` で `jose`（HS256）＋ `next/headers` の `cookies()` を用いた `createSession` / `deleteSession` / `verifySession` を実装（`React.cache` で同一リクエスト内の検証を 1 回に集約）
+* [x] `src/app/actions/authActions.ts` に `registerAction` / `loginAction` / `logoutAction` を Zod + bcryptjs で実装
+* [x] `src/app/actions/__tests__/authActions.test.ts` を TDD で追加（登録・ログイン・ログアウトの正常系とバリデーション異常系）
+* [x] `src/app/login/page.tsx`（Server Component）＋ `src/components/AuthForm.tsx`（末端のみ `'use client'`）でログイン / 新規登録の切り替えフォームを作成
+* [x] `src/proxy.ts` でセッション Cookie 不在のリクエストを `/login` へリダイレクト（`_next`・静的アセットは除外）
+* [x] `createNoteAction` を `verifySession()` による筆記者解決に合わせ、既存テストを `authorId` 込みの期待値へ修正
+* [x] NOT NULL 列 `authorId` の追加は既存行があると `23502`（not-null violation）で失敗することを実測（開発 DB の既存ノートを削除してから適用した）
 * [x] TypeScript チェック前に `next typegen` でルート型を生成し、クリーン環境での `LayoutProps` エラーを修正
 * [x] TypeScript 6.0.3 単独に更新し、TypeScript 7 との併用を解消
 * [x] Tailwind CSS と `@tailwindcss/turbopack` の更新を同時提案する Dependabot グループを設定
@@ -75,4 +93,12 @@
 ### 判断 2: Server Actions ＋ `revalidatePath` による状態同期
 * **背景:** クライアント側で独自に状態キャッシュを持つと、DB との整合性管理が複雑化する。
 * **決定:** すべての更新系処理を Server Actions に集約し、`revalidatePath('/')` で Server Component 側のデータ取得を再実行させるシンプルな単方向データフローを採用した。
+
+### 判断 3: ライブラリ非依存の署名 Cookie セッションを採用した理由
+* **背景:** Next.js 16 の App Router で認証を入れるにあたり、認証ライブラリは設定面が大きく、Server Components / Server Actions との境界（どこで検証しどこで遮断するか）を見えにくくする。
+* **決定:** `jose` による HS256 署名 JWT を `httpOnly` / `sameSite: 'lax'` の Cookie に入れる自前セッションとした。検証は `src/lib/session.ts` の `verifySession()` に一本化し、`React.cache` で同一リクエスト内の再検証を 1 回に抑えた。認証画面への回りは `src/proxy.ts` が Cookie の**有無**だけを見てリダイレクトする軽量ガードに留め、実効的な権限判定は Server Action 側の `verifySession()` に置いた（Next.js 公式が「Proxy だけに依存せず、各 Server Function 内で検証せよ」と明示しているため）。
+* **運用上の注意:** `redirect()` は `NEXT_REDIRECT` 例外を投げるため、Server Action 内で try/catch に巻き込むとリダイレクトが握り潰される。`verifySession()` の呼び出しと成功時の `redirect()` は try/catch の外に配置する規則とした。
+* **残課題:**
+  * proxy は Cookie の存在のみを確認するため、不正な値の Cookie でもページ表示は通る（実測: `notes_session=aaa.bbb.ccc` で `GET /` が 200）。proxy 側で署名検証を行うか、保護対象の Server Component で `verifySession()` を呼ぶ設計が必要。
+  * `updateNoteAction` / `deleteNoteAction` / `togglePinAction` は筆記者（`authorId`）のチェック未実装で、ID を known とすれば他人のノートも更新・削除できる。`createNoteAction` のみ `verifySession()` で筆記者を解決している。
 
