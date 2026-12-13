@@ -3,6 +3,7 @@
 import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
+import { unexpectedErrorMessage } from '../../lib/actionError';
 import { db } from '../../lib/prisma';
 import { getSession } from '../../lib/session';
 
@@ -75,10 +76,6 @@ async function resolveTagId(tagName: string | null | undefined): Promise<number 
   return created.id;
 }
 
-function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 export async function createNoteAction(input: CreateNoteInput): Promise<ActionResult<Note>> {
   const parsed = noteFieldsSchema.safeParse(input);
   if (!parsed.success) {
@@ -99,7 +96,7 @@ export async function createNoteAction(input: CreateNoteInput): Promise<ActionRe
     revalidatePath('/');
     return { ok: true, data: note };
   } catch (error) {
-    return toFailure(toErrorMessage(error));
+    return toFailure(unexpectedErrorMessage(error));
   }
 }
 
@@ -130,7 +127,7 @@ export async function updateNoteAction(input: UpdateNoteInput): Promise<ActionRe
     revalidatePath('/');
     return { ok: true, data: updated };
   } catch (error) {
-    return toFailure(toErrorMessage(error));
+    return toFailure(unexpectedErrorMessage(error));
   }
 }
 
@@ -156,7 +153,7 @@ export async function togglePinNoteAction(id: number): Promise<ActionResult<Note
     revalidatePath('/');
     return { ok: true, data: updated };
   } catch (error) {
-    return toFailure(toErrorMessage(error));
+    return toFailure(unexpectedErrorMessage(error));
   }
 }
 
@@ -179,6 +176,6 @@ export async function deleteNoteAction(id: number): Promise<ActionResult<void>> 
     revalidatePath('/');
     return { ok: true, data: undefined };
   } catch (error) {
-    return toFailure(toErrorMessage(error));
+    return toFailure(unexpectedErrorMessage(error));
   }
 }

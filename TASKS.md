@@ -86,6 +86,7 @@
 * [x] 他ユーザー所有 ID の応答を未知 ID と同一文言（`NOTE_NOT_FOUND_MESSAGE`）に揃え、ノート存在列挙に利用できないことをテストで固定
 * [x] `src/app/page.tsx` を `verifySession()` で作者別のノート取得（`where({ authorId })`）に変更し、ヘッダーへログイン中メールアドレスと `logoutAction` のログアウトボタンを追加（Server Component のまま）
 * [x] `noteActions.test.ts` に未認証 4 件と他ユーザー ID（IDOR）3 件を TDD で追加（モック側も `authorId` を照合し、`toHaveBeenCalledWith({ id, authorId })` で呼び出し条件そのものを固定。合計 32 件パス）
+* [x] Server Action の catch が Prisma / PostgreSQL の生エラー情報をクライアントへ返していた問題を共有ヘルパー `src/lib/actionError.ts` で修正（`console.error` で生情報をサーバーログにだけ残し、クライアントへは `UNEXPECTED_ERROR_MESSAGE` を返す）。`noteActions.ts` 4 箇所と `authActions.ts` 2 箇所を統一し、旧 `toErrorMessage` を削除。漏洩検査 6 件を追加して合計 38 件パス
 
 ---
 
@@ -115,5 +116,11 @@
 * **決定:** Server Action は `getSession()` で筆者を解決し、**すべての読み書きの `where` 条件に `{ id, authorId: session.userId }` を入れる**方式とした。認可を「取得後の所有権比較」ではなく「クエリ条件」に落とすことで、比較を忘れた新增クエリが安全側に倒れる。
 * **応答の同一性:** 他人所有の ID と存在しない ID は、同一文言（`NOTE_NOT_FOUND_MESSAGE`）・同一処理経路で失敗させる。応答の違いからノートの存在を列挙する攻撃を潰すため。
 * **テストでの担保:** モックの `where` 照合関数が `authorId` を突き合わせる作りにし、加えて `toHaveBeenCalledWith({ id, authorId })` を課した。モックが条件を見ない形だと、他人の ID でも更新できる状態のまま IDOR テストが green になる（実際に一度空洞化し、Red を取り直した）。
+
+### 判断 5: 予期しないエラーの応答を「固定文言 ＋ サーバーログ」へ分離した理由
+* **背景:** 各 Server Action の `catch (error)` が `error.message` をそのまま `ActionResult.error.message` に載せていたため、DB 切断や制約違反が起きると Prisma / PostgreSQL の生メッセージ（スキーマ名 `public.Note`、制約名 `Note_authorId_fkey`、エラーコード `P2021`、接続文字列の手がかり）がブラウザ側まで届く状態だった。エラー詳報は運用側しか使えないうえ、テーブル名・制約名のような内部構造のヒントを攻撃者に提供する。
+* **決定:** `src/lib/actionError.ts` に `UNEXPECTED_ERROR_MESSAGE`（「処理に失敗しました。しばらくしてから再度お試しください。」）と `unexpectedErrorMessage(error)` を置き、生エラーは `console.error` でサーバーログにだけ残してクライアントへは常に同一文言を返す。バリデーション・認証失敗・未認証といった「ユーザーが対処できる失敗」の個別文言（Zod メッセージ、`NOTE_NOT_FOUND_MESSAGE`、`AUTH_REQUIRED_MESSAGE`、`GENERIC_LOGIN_ERROR`）は従来どおり維持し、予期しない障害と混ぜない。
+* **認証まわりで特に区別した点:** login の失敗文言はアカウント列挙防止用の汎用メッセージであるため、そこに DB 障害を偽装するとユーザーはパスワードを何度も打ち直すことになり障害に気づけない。そこで DB 障害は `UNEXPECTED_ERROR_MESSAGE`、認証失敗は従来文言とし、両者が一致しないことをテストで固定した。
+* **テストでの担保:** 漏れてはいけない語を `not.toContain` で並べるのに加え、`toBe(UNEXPECTED_ERROR_MESSAGE)` で完全一致させ、`toHaveBeenCalledWith(expect.any(String), injected)` で生 Error がサーバーログへ渡っていることを検証。さらに `unexpectedErrorMessage` を一時的に従来の漏洩実装へ戻して新テスト 6 件がすべて Red になることを確認し、復元後に 38 件 green へ戻ることを確認した（検査が空洞化していないことの証明）。
 
 

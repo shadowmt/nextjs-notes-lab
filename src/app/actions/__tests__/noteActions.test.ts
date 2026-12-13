@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { UNEXPECTED_ERROR_MESSAGE } from '../../../lib/actionError';
 
 interface TagRow {
   id: number;
@@ -512,6 +514,101 @@ describe('deleteNoteAction', () => {
     expect(h.noteWhere).toHaveBeenCalledWith({ id: 41, authorId: SESSION_USER_ID });
     expect(state.deleteCalls).toHaveLength(0);
     expect(state.notes.map((note) => note.id)).toContain(41);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+// 予期しない例外（DB 切断・制約違反・ドライバ内部エラー等）は、Prisma / PostgreSQL の
+// 生メッセージをクライアントへ返してはいけない。生情報はサーバーログ（console.error）にだけ
+// 残し、クライアントには固定の汎用文言を返す。
+describe('予期しない DB エラーは汎用メッセージのみを返し、生情報を漏らさない', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    // console.error の spy を元へ戻す（vi.fn() モックは restore 対象ではないので既存セットアップは無影響）。
+    vi.restoreAllMocks();
+  });
+
+  /** Note.where(...) の first / update / delete をすべて reject させる（DB 障害の再現）。 */
+  function failNoteQueries(message: string): void {
+    h.noteWhere.mockImplementation(() => ({
+      first: vi.fn(async () => {
+        throw new Error(message);
+      }),
+      update: vi.fn(async () => {
+        throw new Error(message);
+      }),
+      delete: vi.fn(async () => {
+        throw new Error(message);
+      }),
+    }));
+  }
+
+  it('createNoteAction: Note.create が reject されてもスキーマ名を漏らさず汎用メッセージを返す', async () => {
+    const injected = new Error('relation "Note" does not exist');
+    h.noteCreate.mockRejectedValue(injected);
+
+    const result = await createNoteAction({ title: 't' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toContain('relation');
+    expect(result.error.message).not.toContain('Note');
+    // 生エラーは捨てるのではなくサーバーログへ出す（第 2 引数に注入した Error そのもの）。
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), injected);
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('updateNoteAction: ノート検索が reject されても Prisma のエラーコードを漏らさず汎用メッセージを返す', async () => {
+    failNoteQueries('PrismaClientKnownRequestError: The table `public.Note` does not exist. code: P2021');
+
+    const result = await updateNoteAction({ id: 1, title: 'x' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toContain('P2021');
+    expect(result.error.message).not.toContain('PrismaClient');
+    expect(result.error.message).not.toContain('public.Note');
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('togglePinNoteAction: ノート検索が reject されても制約名を漏らさず汎用メッセージを返す', async () => {
+    failNoteQueries('Foreign key constraint violated on the constraint `Note_authorId_fkey`');
+
+    const result = await togglePinNoteAction(1);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toContain('Foreign key');
+    expect(result.error.message).not.toContain('_fkey');
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('deleteNoteAction: ノート検索が reject されても接続文字列の手がかりを漏らさず汎用メッセージを返す', async () => {
+    failNoteQueries('Timed out acquiring a connection from postgresql://notes_app:sup3rs3cr3t@db.internal:5432/notes');
+
+    const result = await deleteNoteAction(1);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toContain('postgresql://');
+    expect(result.error.message).not.toContain('sup3rs3cr3t');
+    expect(result.error.message).not.toContain('db.internal');
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });

@@ -4,6 +4,7 @@ import bcrypt from 'bcryptjs';
 import { redirect } from 'next/navigation';
 import { z } from 'zod';
 
+import { unexpectedErrorMessage } from '../../lib/actionError';
 import { db } from '../../lib/prisma';
 import { createSession, deleteSession, type SessionUser } from '../../lib/session';
 
@@ -65,10 +66,6 @@ function toFailure(message: string): Extract<ActionResult<unknown>, { ok: false 
   return { ok: false, error: { message } };
 }
 
-function toErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 type RegisterOutcome =
   | { kind: 'created'; user: SessionUser }
   | { kind: 'duplicate' }
@@ -89,7 +86,7 @@ async function registerUser(
     const created = await db.orm.public.User.create({ email, passwordHash, name });
     return { kind: 'created', user: { userId: created.id, email: created.email } };
   } catch (error) {
-    return { kind: 'error', message: toErrorMessage(error) };
+    return { kind: 'error', message: unexpectedErrorMessage(error) };
   }
 }
 
@@ -132,7 +129,7 @@ async function authenticate(email: string, password: string): Promise<LoginOutco
     }
     return { kind: 'ok', user: { userId: user.id, email: user.email } };
   } catch (error) {
-    return { kind: 'error', message: toErrorMessage(error) };
+    return { kind: 'error', message: unexpectedErrorMessage(error) };
   }
 }
 
