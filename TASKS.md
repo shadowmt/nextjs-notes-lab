@@ -58,6 +58,8 @@
 * [x] npm と GitHub Actions の週次更新を Dependabot で提案
 * [x] push と pull request で Prisma contract emit、TypeScript、ESLint、Vitest を検証
 * [x] 開発 DB の認証情報を `.env` に分離し、認証情報なしで動く GitHub CI を構成
+* [x] CI の push 対象を `main` に限定し、PR 内の古い実行をキャンセルして重複チェックを抑制
+* [x] TypeScript チェック前に `next typegen` でルート型を生成し、クリーン環境での `LayoutProps` エラーを修正
 
 ---
 

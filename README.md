@@ -97,7 +97,7 @@ npm run lint
 npm test
 ```
 
-Husky により、コミット前に lint とテストが自動実行されます。GitHub Actions でも push ごとに同じチェックを実行します。
+Husky により、コミット前に lint とテストが自動実行されます。GitHub Actions は `main` への push とすべての pull request で Prisma contract emit、Next.js のルート型生成、TypeScript、lint、テストを実行します。作業ブランチへの push は pull request のイベントで検査し、push イベントでの重複実行を避けます。同じ pull request の新しい更新が届くと、古い実行はキャンセルされます。
 
 `npm install` の `prepare` 処理は、このリポジトリの `core.hooksPath` を `.husky/_` に設定します。グローバル Git 設定で別の `core.hooksPath`（例: `~/.git-hooks`）を指定している場合、そのグローバルフックはこのリポジトリでは実行されません。グローバル設定自体は変更されません。
 
