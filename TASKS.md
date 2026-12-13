@@ -60,6 +60,7 @@
 * [x] 開発 DB の認証情報を `.env` に分離し、認証情報なしで動く GitHub CI を構成
 * [x] CI の push 対象を `main` に限定し、PR 内の古い実行をキャンセルして重複チェックを抑制
 * [x] TypeScript チェック前に `next typegen` でルート型を生成し、クリーン環境での `LayoutProps` エラーを修正
+* [x] TypeScript 6.0.3 単独に更新し、TypeScript 7 との併用を解消
 
 ---
 
