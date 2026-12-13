@@ -103,12 +103,11 @@ export async function updateNoteAction(input: UpdateNoteInput): Promise<ActionRe
     if (existing === null) {
       return toFailure('ノートが見つかりません');
     }
-    await db.orm.public.Note.where({ id }).update({
+    const updated = await db.orm.public.Note.where({ id }).update({
       title: parsed.data.title,
       content: normalizeOptionalText(parsed.data.content),
       tagId: await resolveTagId(parsed.data.tagName),
     });
-    const updated = await db.orm.public.Note.where({ id }).first();
     if (updated === null) {
       return toFailure('ノートが見つかりません');
     }
@@ -129,8 +128,7 @@ export async function togglePinNoteAction(id: number): Promise<ActionResult<Note
     if (existing === null) {
       return toFailure('ノートが見つかりません');
     }
-    await db.orm.public.Note.where({ id }).update({ isPinned: !existing.isPinned });
-    const updated = await db.orm.public.Note.where({ id }).first();
+    const updated = await db.orm.public.Note.where({ id }).update({ isPinned: !existing.isPinned });
     if (updated === null) {
       return toFailure('ノートが見つかりません');
     }
