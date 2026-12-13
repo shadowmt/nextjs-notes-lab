@@ -4,6 +4,7 @@ import { revalidatePath } from 'next/cache';
 import { z } from 'zod';
 
 import { db } from '../../lib/prisma';
+import { verifySession } from '../../lib/session';
 
 /** Server Actions 共通の結果型。成功時は data、失敗時は error を運ぶ。 */
 export type ActionResult<T = void> =
@@ -79,11 +80,15 @@ export async function createNoteAction(input: CreateNoteInput): Promise<ActionRe
   if (!parsed.success) {
     return toValidationError(parsed.error);
   }
+  // verifySession() は無効時に redirect()（NEXT_REDIRECT 例外）を投げるため、
+  // 以下の try/catch の外で呼んで例外を伝播させる。
+  const session = await verifySession();
   try {
     const note = await db.orm.public.Note.create({
       title: parsed.data.title,
       content: normalizeOptionalText(parsed.data.content),
       tagId: await resolveTagId(parsed.data.tagName),
+      authorId: session.userId,
     });
     revalidatePath('/');
     return { ok: true, data: note };

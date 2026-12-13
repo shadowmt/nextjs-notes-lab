@@ -11,6 +11,7 @@ interface NoteRow {
   content: string | null;
   isPinned: boolean;
   tagId: number | null;
+  authorId: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -29,11 +30,14 @@ interface State {
 
 const state: State = { tags: [], notes: [], updateCalls: [], deleteCalls: [] };
 
+const SESSION_USER_ID = 9;
+
 const h = vi.hoisted(() => ({
   noteCreate: vi.fn(),
   tagCreate: vi.fn(),
   noteWhere: vi.fn(),
   tagWhere: vi.fn(),
+  verifySession: vi.fn(),
 }));
 
 vi.mock('../../../lib/prisma', () => ({
@@ -45,6 +49,11 @@ vi.mock('../../../lib/prisma', () => ({
       },
     },
   },
+}));
+
+vi.mock('../../../lib/session', () => ({
+  SESSION_COOKIE_NAME: 'notes_session',
+  verifySession: h.verifySession,
 }));
 
 const revalidatePath = vi.hoisted(() => vi.fn());
@@ -65,6 +74,7 @@ function newNoteRow(overrides: Partial<NoteRow> & Pick<NoteRow, 'id'>): NoteRow 
     content: null,
     isPinned: false,
     tagId: null,
+    authorId: SESSION_USER_ID,
     createdAt: new Date('2026-01-01T00:00:00Z'),
     updatedAt: new Date('2026-01-01T00:00:00Z'),
     ...overrides,
@@ -78,8 +88,15 @@ beforeEach(() => {
   state.updateCalls = [];
   state.deleteCalls = [];
 
+  h.verifySession.mockResolvedValue({ userId: SESSION_USER_ID, email: 'tester@example.com' });
+
   h.noteCreate.mockImplementation(
-    async (input: { title: string; content: string | null; tagId: number | null }) => {
+    async (input: {
+      title: string;
+      content: string | null;
+      tagId: number | null;
+      authorId: number;
+    }) => {
       clock += 1;
       const row: NoteRow = {
         id: clock,
@@ -130,7 +147,12 @@ describe('createNoteAction', () => {
     if (!result.ok) {
       throw new Error('expected ok result');
     }
-    expect(h.noteCreate).toHaveBeenCalledWith({ title: 'ノートA', content: null, tagId: null });
+    expect(h.noteCreate).toHaveBeenCalledWith({
+      title: 'ノートA',
+      content: null,
+      tagId: null,
+      authorId: SESSION_USER_ID,
+    });
     expect(result.data.title).toBe('ノートA');
     expect(result.data.content).toBeNull();
     expect(result.data.isPinned).toBe(false);
@@ -145,7 +167,12 @@ describe('createNoteAction', () => {
     if (!result.ok) {
       throw new Error('expected ok result');
     }
-    expect(h.noteCreate).toHaveBeenCalledWith({ title: 't', content: '本文です', tagId: null });
+    expect(h.noteCreate).toHaveBeenCalledWith({
+      title: 't',
+      content: '本文です',
+      tagId: null,
+      authorId: SESSION_USER_ID,
+    });
     expect(result.data.content).toBe('本文です');
   });
 
@@ -157,7 +184,12 @@ describe('createNoteAction', () => {
     expect(result.ok).toBe(true);
     expect(h.tagWhere).toHaveBeenCalledWith({ name: 'tagA' });
     expect(h.tagCreate).not.toHaveBeenCalled();
-    expect(h.noteCreate).toHaveBeenCalledWith({ title: 't', content: null, tagId: 42 });
+    expect(h.noteCreate).toHaveBeenCalledWith({
+      title: 't',
+      content: null,
+      tagId: 42,
+      authorId: SESSION_USER_ID,
+    });
   });
 
   it('存在しないタグ名は作成してから紐付ける', async () => {
@@ -168,7 +200,12 @@ describe('createNoteAction', () => {
     expect(h.tagCreate).toHaveBeenCalledWith({ name: 'tagNew' });
     const createdTag = state.tags[0];
     expect(createdTag?.name).toBe('tagNew');
-    expect(h.noteCreate).toHaveBeenCalledWith({ title: 't', content: null, tagId: createdTag?.id });
+    expect(h.noteCreate).toHaveBeenCalledWith({
+      title: 't',
+      content: null,
+      tagId: createdTag?.id,
+      authorId: SESSION_USER_ID,
+    });
   });
 
   it('空タイトルはバリデーションエラーとし、DB 書き込みも revalidatePath も行わない', async () => {
