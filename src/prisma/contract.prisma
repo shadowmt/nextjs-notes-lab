@@ -7,12 +7,26 @@ model Note {
   isPinned  Boolean            @default(false)
   tag       Tag?               @relation(fields: [tagId], references: [id])
   tagId     Int?
+  author    User               @relation(fields: [authorId], references: [id])
+  authorId  Int
   createdAt DateTime           @default(now()) @onCreate(now())
   updatedAt temporal.UpdatedAt
+
+  @@index([authorId])
 }
 
 model Tag {
   id    Int    @id @default(autoincrement())
   name  String @unique
   notes Note[]
+}
+
+model User {
+  id           Int      @id @default(autoincrement())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  notes        Note[]
+  createdAt    DateTime @default(now()) @onCreate(now())
+  updatedAt    temporal.UpdatedAt
 }
