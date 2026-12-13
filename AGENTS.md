@@ -58,6 +58,13 @@
   * Server Actions が受け取るフォーム入力やパラメータは、必ず **Zod** でサーバーサイドバリデーションを行うこと。
   * Server Actions は例外をスローして画面をクラッシュさせるのではなく、成功・失敗・バリデーションエラーを表現する統一された結果型（例：`ActionResult<T>`）を返すこと。
   * 予期せぬエラーや読み込み遅延に備え、`loading.tsx` と `error.tsx` を適切に配置すること。
+* **認証と認可（セッション）:**
+  * 認証状態の検証は `src/lib/session.ts` に一本化された API のみを使う。同じ検証を自分で再実装しないこと。
+  * **Server Actions** は `getSession()` を使う。未認証時は例外やリダイレクトではなく `ActionResult` の失敗（`{ ok: false, error: { message: '認証が必要です' } }`）を返し、**DB クエリを発行しない**こと。
+  * **Server Component** は `verifySession()` を使い、未認証時は `/login` へリダイレクトさせること。`redirect()` を Server Action 側で try/catch に巻き込まないこと（`NEXT_REDIRECT` が握り潰される）。
+  * ユーザー所有データの読み書きは、すべての `where` 条件に所有者（例 `{ id, authorId: session.userId }`）を含めること。取得後の所有権比較だけで済ませない（比較を忘れた新增クエリが安全側に倒れる方式を選ぶ）。
+  * 他人所有の ID と存在しない ID は、同一メッセージ・同一処理経路で失敗させること（応答の違いからリソースの存在を列挙できないようにする）。
+  * `src/proxy.ts` は Cookie の**有無**だけを見る軽量ガードである。実効的な認可判定を Proxy に置かないこと（Next.js 公式も「Proxy だけに依存せず各 Server Function 内で検証せよ」としている）。
 
 ---
 
@@ -67,14 +74,18 @@
 src/
 ├── prisma/
 │   └── contract.prisma  # Prisma 8 スキーマ定義
+├── proxy.ts             # ルートガード（Cookie の有無のみを見る。認可判定はしない）
 ├── app/                 # ルーティング・レイアウト・Server Actions
 │   ├── actions/         # Server Actions（末尾は Actions.ts）
+│   │   └── __tests__/   # Server Actions の Vitest（TDD）
+│   ├── login/           # 認証画面（未認証時にここへリダイレクト）
 │   ├── layout.tsx
 │   ├── page.tsx
 │   ├── loading.tsx
 │   └── error.tsx
 ├── components/          # UI コンポーネント（PascalCase.tsx）
 └── lib/                 # Prismaシングルトン・共通ロジック（camelCase.ts）
+    └── session.ts       # セッション署名・検証（getSession / verifySession）
 ```
 
 ---
@@ -84,9 +95,11 @@ src/
 コードの生成・変更を行った際は、以下を確認したうえで完了とすること。
 
 1. `npx prisma contract emit` がエラーなく完了すること。
-2. TypeScript の型エラーが発生していないこと（`npx tsc --noEmit` が通ること）。
-3. ESLint の警告・エラーが残っていないこと（`npm run lint` が通ること）。
-4. `TASKS.md` の該当するチェックボックスを更新すること。
+2. `npx next typegen` でルート型を生成していること（生成しないとクリーン環境の `npx tsc --noEmit` が `LayoutProps` などで失敗する。CI も同じ手順）。
+3. TypeScript の型エラーが発生していないこと（`npx tsc --noEmit` が通ること）。
+4. ESLint の警告・エラーが残っていないこと（`npm run lint` が通ること）。
+5. `src/app/actions/` を変更した場合は `npx vitest run` が通ること（第 7 章）。
+6. `TASKS.md` の該当するチェックボックスを更新すること。
 
 ## 7. テスト規約（Server Actions への TDD 適用）
 

@@ -81,6 +81,11 @@
 * [x] TypeScript 6.0.3 単独に更新し、TypeScript 7 との併用を解消
 * [x] Tailwind CSS と `@tailwindcss/turbopack` の更新を同時提案する Dependabot グループを設定
 * [x] Node.js 24 と互換な `@types/node` 24 系、および lint 対応済みの TypeScript 6 を維持するため、未対応のメジャー更新を一時抑制
+* [x] `src/lib/session.ts` に非 redirect の `getSession(): Promise<SessionUser | null>` を追加し、`cache()` した JWT 検証本体を `getSession` / `verifySession` で共有（`verifySession()` は `null` 時のみ `try/catch` の外で `/login` へ redirect）
+* [x] Server Action 4 本に所有者認可を追加（バリデーション後の `getSession()` で未認証を例外ではなく `{ ok: false, error: { message: '認証が必要です' } }` に変換し DB 呼び出しゼロ。`update` / `togglePin` / `delete` の全 `where` を `{ id, authorId }` 複合条件として IDOR を防止）
+* [x] 他ユーザー所有 ID の応答を未知 ID と同一文言（`NOTE_NOT_FOUND_MESSAGE`）に揃え、ノート存在列挙に利用できないことをテストで固定
+* [x] `src/app/page.tsx` を `verifySession()` で作者別のノート取得（`where({ authorId })`）に変更し、ヘッダーへログイン中メールアドレスと `logoutAction` のログアウトボタンを追加（Server Component のまま）
+* [x] `noteActions.test.ts` に未認証 4 件と他ユーザー ID（IDOR）3 件を TDD で追加（モック側も `authorId` を照合し、`toHaveBeenCalledWith({ id, authorId })` で呼び出し条件そのものを固定。合計 32 件パス）
 
 ---
 
@@ -96,9 +101,19 @@
 
 ### 判断 3: ライブラリ非依存の署名 Cookie セッションを採用した理由
 * **背景:** Next.js 16 の App Router で認証を入れるにあたり、認証ライブラリは設定面が大きく、Server Components / Server Actions との境界（どこで検証しどこで遮断するか）を見えにくくする。
-* **決定:** `jose` による HS256 署名 JWT を `httpOnly` / `sameSite: 'lax'` の Cookie に入れる自前セッションとした。検証は `src/lib/session.ts` の `verifySession()` に一本化し、`React.cache` で同一リクエスト内の再検証を 1 回に抑えた。認証画面への回りは `src/proxy.ts` が Cookie の**有無**だけを見てリダイレクトする軽量ガードに留め、実効的な権限判定は Server Action 側の `verifySession()` に置いた（Next.js 公式が「Proxy だけに依存せず、各 Server Function 内で検証せよ」と明示しているため）。
-* **運用上の注意:** `redirect()` は `NEXT_REDIRECT` 例外を投げるため、Server Action 内で try/catch に巻き込むとリダイレクトが握り潰される。`verifySession()` の呼び出しと成功時の `redirect()` は try/catch の外に配置する規則とした。
+* **決定:** `jose` による HS256 署名 JWT を `httpOnly` / `sameSite: 'lax'` の Cookie に入れる自前セッションとした。検証処理は `src/lib/session.ts` に一本化し、`React.cache` を掛けた検証本体を共有することで同一リクエスト内の再検証を 1 回に抑えた。認証画面への回りは `src/proxy.ts` が Cookie の**有無**だけを見てリダイレクトする軽量ガードに留め、実効的な認可は Server Component / Server Action 側で行う（Next.js 公式が「Proxy だけに依存せず、各 Server Function 内で検証せよ」と明示しているため）。
+* **検証 API の 2 系統分離:** 共有する検証本体の上に、失敗時の挙動が違う 2 つの関数を置く。
+  * `getSession(): Promise<SessionUser | null>` — **Server Actions 用**。検証失敗時に `null` を返すだけで、例外もリダイレクトも投げない。呼び出し側は `ActionResult` の失敗として扱う。
+  * `verifySession(): Promise<SessionUser>` — **Server Component 用**。`null` 時に try/catch の外で `/login` へ `redirect()` する。
+* **運用上の注意:** `redirect()` は `NEXT_REDIRECT` 例外を投げるため、try/catch に巻き込むとリダイレクトが握り潰される。この問題を構造的に回避するため、Server Action では `redirect()` を投げる `verifySession()` を使わず `getSession()` を使う規則とした。`verifySession()` を呼ぶのは Server Component のみに限定している。
 * **残課題:**
-  * proxy は Cookie の存在のみを確認するため、不正な値の Cookie でもページ表示は通る（実測: `notes_session=aaa.bbb.ccc` で `GET /` が 200）。proxy 側で署名検証を行うか、保護対象の Server Component で `verifySession()` を呼ぶ設計が必要。
-  * `updateNoteAction` / `deleteNoteAction` / `togglePinAction` は筆記者（`authorId`）のチェック未実装で、ID を known とすれば他人のノートも更新・削除できる。`createNoteAction` のみ `verifySession()` で筆記者を解決している。
+  * `src/proxy.ts` は Cookie の**有無**しか見ておらず、署名検証はしていない。多層防御として proxy 側で署名検証を行うことは未実施（実効的な検証は Server Component の `verifySession()` と Server Action の `getSession()` に置いている）。
+  * 旧記録（実測 `notes_session=aaa.bbb.ccc` で `GET /` が 200）は、`src/app/page.tsx` が `verifySession()` を呼ぶ**前**の状態。現状のコードでは同じ不正 Cookie は検証失敗 → `/login` へリダイレクトする経路になるが、ブラウザ実機での再確認は未実施。
+
+### 判断 4: 認可を「所有者スコープのクエリ条件」で実装した理由
+* **背景:** 認証が入っても、`updateNoteAction` / `deleteNoteAction` / `togglePinNoteAction` が `where: { id }` で触っていると、クライアントが他人のノート ID を指定すると更新・削除が成立する（IDOR）。UI 側で自分のノートだけ表示することは防御にならない。
+* **決定:** Server Action は `getSession()` で筆者を解決し、**すべての読み書きの `where` 条件に `{ id, authorId: session.userId }` を入れる**方式とした。認可を「取得後の所有権比較」ではなく「クエリ条件」に落とすことで、比較を忘れた新增クエリが安全側に倒れる。
+* **応答の同一性:** 他人所有の ID と存在しない ID は、同一文言（`NOTE_NOT_FOUND_MESSAGE`）・同一処理経路で失敗させる。応答の違いからノートの存在を列挙する攻撃を潰すため。
+* **テストでの担保:** モックの `where` 照合関数が `authorId` を突き合わせる作りにし、加えて `toHaveBeenCalledWith({ id, authorId })` を課した。モックが条件を見ない形だと、他人の ID でも更新できる状態のまま IDOR テストが green になる（実際に一度空洞化し、Red を取り直した）。
+
 
