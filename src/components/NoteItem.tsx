@@ -29,6 +29,8 @@ export default function NoteItem({ note }: NoteItemProps) {
   const [content, setContent] = useState(note.content ?? '');
   const [tagName, setTagName] = useState(note.tag?.name ?? '');
   const [editError, setEditError] = useState<EditErrorState | null>(null);
+  // ピン/削除など編集以外の操作の失敗（未認証・NOTE_NOT_FOUND）を画面に出す。
+  const [actionError, setActionError] = useState<string | null>(null);
 
   function startEditing() {
     setTitle(note.title);
@@ -62,13 +64,21 @@ export default function NoteItem({ note }: NoteItemProps) {
 
   function handleTogglePin() {
     startTransition(async () => {
-      await togglePinNoteAction(note.id);
+      setActionError(null);
+      const result = await togglePinNoteAction(note.id);
+      if (!result.ok) {
+        setActionError(result.error.message);
+      }
     });
   }
 
   function handleDelete() {
     startTransition(async () => {
-      await deleteNoteAction(note.id);
+      setActionError(null);
+      const result = await deleteNoteAction(note.id);
+      if (!result.ok) {
+        setActionError(result.error.message);
+      }
     });
   }
 
@@ -178,6 +188,14 @@ export default function NoteItem({ note }: NoteItemProps) {
           </button>
         </div>
       </div>
+      {actionError && (
+        <p className="mt-3 text-sm text-red-600">
+          {actionError}
+          <a href="/login" className="ml-2 underline hover:text-red-800">
+            再度ログインする
+          </a>
+        </p>
+      )}
     </li>
   );
 }

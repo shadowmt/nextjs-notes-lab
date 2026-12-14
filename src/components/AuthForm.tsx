@@ -29,20 +29,26 @@ export default function AuthForm() {
     const password = formData.get('password')?.toString() ?? '';
 
     startTransition(async () => {
-      const result =
-        mode === 'login'
-          ? await loginAction({ email, password })
-          : await registerAction({
-              email,
-              password,
-              name: formData.get('name')?.toString() ?? null,
-            });
-      // 成功時はサーバー側 redirect('/') が飛ぶため、通常ここには到達しない。
-      if (result.ok) {
-        setError(null);
-        return;
+      setError(null);
+      try {
+        const result =
+          mode === 'login'
+            ? await loginAction({ email, password })
+            : await registerAction({
+                email,
+                password,
+                name: formData.get('name')?.toString() ?? null,
+              });
+        // 成功時はサーバー側 redirect('/') が飛ぶため、通常ここには到達しない。
+        if (result.ok) {
+          return;
+        }
+        setError({ message: result.error.message, fieldErrors: result.error.fieldErrors });
+      } catch {
+        // ActionResult にならなかった例外（転送失敗・Action の想定外障害）をここで拾い、
+        // 画面に出さず沈黙する状態を作らない。
+        setError({ message: '送信に失敗しました。時間をおいて再度お試しください。' });
       }
-      setError({ message: result.error.message, fieldErrors: result.error.fieldErrors });
     });
   };
 
