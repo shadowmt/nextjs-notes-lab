@@ -2,22 +2,13 @@ import bcrypt from 'bcryptjs';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { UNEXPECTED_ERROR_MESSAGE } from '../../../lib/actionError';
+// 生成物 contract.d.ts のモデル型から導出する（実行時 import は発生しない）。
+import type { Models } from '../../../prisma/contract.d.js';
 
-interface UserRow {
-  id: number;
-  email: string;
-  passwordHash: string;
-  name: string | null;
-  createdAt: Date;
-  updatedAt: Date;
-}
+type UserRow = Omit<Models.public_User, 'notes'>;
 
 /** User.create に渡された引数（createSession の引数検証にも使う）。 */
-interface CreateUserArg {
-  email: string;
-  passwordHash: string;
-  name: string | null;
-}
+type CreateUserArg = Pick<Models.public_User, 'email' | 'passwordHash' | 'name'>;
 
 interface State {
   users: UserRow[];
@@ -238,6 +229,65 @@ describe('loginAction', () => {
 
     expect(result.ok).toBe(false);
     expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+});
+
+// bcryptjs は UTF-8 で 72 バイトを超えた入力を黙って切り捨てるため、
+// 「末尾だけが違うマルチバイトパスワード」が登録時と同じハッシュになってしまい、
+// 末尾の追加だけでログインできていた。登録・ログイン双方でバイト上限を検証し、
+// DB に到達する前に拒否する。
+describe('パスワードの UTF-8 バイト上限（bcryptjs の 72 バイト切り捨て対策）', () => {
+  const MULTIBYTE_72_BYTES = 'あ'.repeat(24); // 24 文字 / UTF-8 でちょうど 72 バイト
+  const MULTIBYTE_73_BYTES = `${MULTIBYTE_72_BYTES}A`; // 25 文字 / UTF-8 で 73 バイト
+
+  it('registerAction: 25 文字だが UTF-8 で 73 バイトのパスワードは fieldErrors.password を返し User.create を呼ばない', async () => {
+    const result = await registerAction({
+      email: 'bytes@example.com',
+      password: MULTIBYTE_73_BYTES,
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.fieldErrors?.['password']).toBeDefined();
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.createSession).not.toHaveBeenCalled();
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+
+  it('registerAction: ASCII 72 文字のパスワードは従来どおり受理される', async () => {
+    const error = await captureError(() =>
+      registerAction({ email: 'ascii72@example.com', password: 'A'.repeat(72) }),
+    );
+
+    expectRedirectPropagated(error);
+    expect(h.userCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('registerAction: UTF-8 でちょうど 72 バイトのマルチバイトパスワードは受理される', async () => {
+    const error = await captureError(() =>
+      registerAction({ email: 'mb72@example.com', password: MULTIBYTE_72_BYTES }),
+    );
+
+    expectRedirectPropagated(error);
+    expect(await bcrypt.compare(MULTIBYTE_72_BYTES, firstCreateCall().passwordHash)).toBe(true);
+  });
+
+  it('loginAction: UTF-8 で 73 バイト以上のパスワードは fieldErrors.password を返し DB 照合に到達しない', async () => {
+    const result = await loginAction({
+      email: 'victim@example.com',
+      password: MULTIBYTE_73_BYTES,
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.fieldErrors?.['password']).toBeDefined();
+    expect(h.userWhere).not.toHaveBeenCalled();
     expect(h.createSession).not.toHaveBeenCalled();
     expect(h.redirect).not.toHaveBeenCalled();
   });

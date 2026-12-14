@@ -26,13 +26,21 @@ export interface LoginInput {
 const GENERIC_LOGIN_ERROR = 'メールアドレスまたはパスワードが正しくありません';
 const DUPLICATE_EMAIL_ERROR = 'このメールアドレスは既に使用されています';
 
+// bcryptjs は UTF-8 で 72 バイトを超えた入力を黙って切り捨てるため、文字数ではなく
+// バイト数で検証する（マルチバイト 73 バイト以上の末尾違いが同一ハッシュになる）。
+const BCRYPT_MAX_BYTES = 72;
+const utf8ByteLength = (value: string): number => new TextEncoder().encode(value).length;
+
 const registerSchema = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email('メールアドレスの形式が正しくありません')),
-  // bcrypt の入力上限に合わせ 8〜72 文字。
+  // bcrypt の入力上限に合わせ 8 文字以上、UTF-8 で 72 バイト以下。
   password: z
     .string()
     .min(8, 'パスワードは8文字以上で入力してください')
-    .max(72, 'パスワードは72文字以内で入力してください'),
+    .refine(
+      (value) => utf8ByteLength(value) <= BCRYPT_MAX_BYTES,
+      'パスワードは72バイト（UTF-8）以内で入力してください',
+    ),
   // 任意。trim 後空文字なら null に正規化する。
   name: z
     .string()
@@ -46,8 +54,15 @@ const registerSchema = z.object({
 
 const loginSchema = z.object({
   email: z.string().trim().toLowerCase().pipe(z.email('メールアドレスの形式が正しくありません')),
-  // ログイン時は形式のみ検証する（長さは登録時に保証される）。
-  password: z.string().min(1, 'パスワードは必須です'),
+  // 形式に加えバイト上限も検証する。登録時の保証に依存すると、登録済みパスワードに
+  // 末尾を足した 73 バイト以上の入力が bcrypt の切り捨てで通ってしまう。
+  password: z
+    .string()
+    .min(1, 'パスワードは必須です')
+    .refine(
+      (value) => utf8ByteLength(value) <= BCRYPT_MAX_BYTES,
+      'パスワードは72バイト（UTF-8）以内で入力してください',
+    ),
 });
 
 // noteActions の toValidationError と同じ考え方（このファイル内で自前に定義。noteActions は編集しない）。
