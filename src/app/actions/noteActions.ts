@@ -63,21 +63,28 @@ function normalizeOptionalText(value: string | null | undefined): string | null 
 }
 
 /**
- * タグ名を解決して tagId を返す。未指定なら null、存在しなければ新規作成する。
- * 自分の DB 呼び出しを try/catch で囲まないため、呼び出し側は必ず `try` の中で呼ぶこと
- * （外から呼ぶと Prisma の生エラーが `unexpectedErrorMessage()` を経ずにクライアントへ出る）。
+ * タグ名を筆者のスコープで解決して tagId を返す。未指定なら null、自分の
+ * (authorId, name) に該当がなければ自分のタグ行として作成する。他人が同じ名を
+ * 使っていても他人の行には接続しない。
+ * ON CONFLICT (authorId, name) の 1 文なので、同一作者同名の同時作成でも
+ * ユニーク制約違反（P2002）は表面化しない。それ以外の DB 障害はこの関数が握らない
+ * ため、呼び出し側は必ず `try` の中で呼ぶこと（生エラーは `unexpectedErrorMessage()`
+ * 経由でしかクライアントへ返さない）。
  */
-async function resolveTagId(tagName: string | null | undefined): Promise<number | null> {
+async function resolveTagId(
+  tagName: string | null | undefined,
+  authorId: number,
+): Promise<number | null> {
   const name = normalizeOptionalText(tagName);
   if (name === null) {
     return null;
   }
-  const existing = await db.orm.public.Tag.where({ name }).first();
-  if (existing !== null) {
-    return existing.id;
-  }
-  const created = await db.orm.public.Tag.create({ name });
-  return created.id;
+  const tag = await db.orm.public.Tag.upsert({
+    create: { name, authorId },
+    update: {},
+    conflictOn: { authorId, name },
+  });
+  return tag.id;
 }
 
 export async function createNoteAction(input: CreateNoteInput): Promise<ActionResult<Note>> {
@@ -96,7 +103,7 @@ export async function createNoteAction(input: CreateNoteInput): Promise<ActionRe
     const note = await db.orm.public.Note.create({
       title: parsed.data.title,
       content: normalizeOptionalText(parsed.data.content),
-      tagId: await resolveTagId(parsed.data.tagName),
+      tagId: await resolveTagId(parsed.data.tagName, session.userId),
       authorId: session.userId,
     });
     revalidatePath('/');
@@ -127,7 +134,7 @@ export async function updateNoteAction(input: UpdateNoteInput): Promise<ActionRe
     const updated = await db.orm.public.Note.where(ownedBy).update({
       title: parsed.data.title,
       content: normalizeOptionalText(parsed.data.content),
-      tagId: await resolveTagId(parsed.data.tagName),
+      tagId: await resolveTagId(parsed.data.tagName, session.userId),
     });
     if (updated === null) {
       return toFailure(NOTE_NOT_FOUND_MESSAGE);

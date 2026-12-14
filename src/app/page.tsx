@@ -24,7 +24,10 @@ async function NotesSection({ userId }: NotesSectionProps) {
   const notes = [...fetchedNotes].sort(
     (a, b) => Number(b.isPinned) - Number(a.isPinned),
   );
-  const tags = await db.orm.public.Tag.orderBy((t) => t.name.asc()).all();
+  const tags = await db.orm.public.Tag
+    .where({ authorId: userId })
+    .orderBy((t) => t.name.asc())
+    .all();
 
   return <NoteList notes={notes} tags={tags} />;
 }
