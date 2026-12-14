@@ -20,7 +20,8 @@
   * `updatedAt`: `temporal.UpdatedAt`
 * **Tag（タグ）**
   * `id`: Int（主キー・自動採番）
-  * `name`: String（タグ名・ユニーク）
+  * `name`: String（タグ名・`@@unique([authorId, name])` で筆者内にユニーク）
+  * `authorId`: Int（外部キー・筆者）
   * `notes`: `Note[]`
 * **User（ユーザー）**
   * `id`: Int（主キー・自動採番）
@@ -89,7 +90,7 @@
 * [x] Server Action の catch が Prisma / PostgreSQL の生エラー情報をクライアントへ返していた問題を共有ヘルパー `src/lib/actionError.ts` で修正（`console.error` で生情報をサーバーログにだけ残し、クライアントへは `UNEXPECTED_ERROR_MESSAGE` を返す）。`noteActions.ts` 4 箇所と `authActions.ts` 2 箇所を統一し、旧 `toErrorMessage` を削除。漏洩検査 6 件を追加して合計 38 件パス
 * [x] CodeRabbit レビュー対応: パスワード検証を UTF-8 バイト数基準へ変更（bcryptjs の 72 バイト切り捨てを登録・ログイン双方で拒否）。proxy は Server Action 要求（`Next-Action` ヘッダー）をリダイレクトせず ActionResult を返す。`NoteItem` のピン/削除と `AuthForm` は Action 失敗・通信例外を画面表示し再ログイン導線を出す
 * [x] CodeRabbit レビュー対応: `registerAction` / `loginAction` の `createSession()` 呼び出し（`AUTH_SECRET` 未設定時に `getSecret()` が例外を投げる経路）を `try/catch` で囲み、`toFailure(unexpectedErrorMessage(error))` で統一結果型に変換。`redirect()` は `NEXT_REDIRECT` 例外を握りつぶさないよう `try` の外に残した。セッション生成失敗時に redirect が呼ばれないこと・環境変数名をクライアントへ返さないことをテスト 3 件で固定（合計 45 件パス）
-* [ ] Tag 名可視性: Tag 名前空間は共有で、他ユーザーの私有ノートに付けたタグ名が全ユーザーに見える。所有者スコープ化は別途課題
+* [x] Tag を所有者スコープ化（Issue #10 / CodeRabbit Major・CWE-200）: `Tag` に `author` / `authorId` を追加して一意性を `(authorId, name)` へ下げ（グローバル `name @unique` を撤去）、`src/app/page.tsx` の Tag 一覧を `where({ authorId })`、`resolveTagId` を `(authorId, name)` 条件の `upsert` に変更し、リポジトリ内から `authorId` 条件を持たないクエリをゼロにした（判断 6）
 * [ ] 登録時の重複メール専用エラーはアカウント存在列挙の余地が残る。封止にはメール確認フローが必要で本検証リポジトリのスコープ外（ログイン応答は汎用メッセージで統一済み）
 * [x] 移行設計の明文化: `authorId NOT NULL` は `addRequiredColumnToEmptyTable`（空テーブルガード）で追加する設計。開発 DB のみで既存ノートを引き継ぐ移行先所有者を決定できないため、既存データ保持・ブルーグリーンデプロイ対応はスコープ外（NOT NULL 追加の 23502 失敗は実測済み）
 
@@ -128,5 +129,13 @@
 * **決定:** `src/lib/actionError.ts` に `UNEXPECTED_ERROR_MESSAGE`（「処理に失敗しました。しばらくしてから再度お試しください。」）と `unexpectedErrorMessage(error)` を置き、生エラーは `console.error` でサーバーログにだけ残してクライアントへは常に同一文言を返す。バリデーション・認証失敗・未認証といった「ユーザーが対処できる失敗」の個別文言（Zod メッセージ、`NOTE_NOT_FOUND_MESSAGE`、`AUTH_REQUIRED_MESSAGE`、`GENERIC_LOGIN_ERROR`）は従来どおり維持し、予期しない障害と混ぜない。
 * **認証まわりで特に区別した点:** login の失敗文言はアカウント列挙防止用の汎用メッセージであるため、そこに DB 障害を偽装するとユーザーはパスワードを何度も打ち直すことになり障害に気づけない。そこで DB 障害は `UNEXPECTED_ERROR_MESSAGE`、認証失敗は従来文言とし、両者が一致しないことをテストで固定した。
 * **テストでの担保:** 漏れてはいけない語を `not.toContain` で並べるのに加え、`toBe(UNEXPECTED_ERROR_MESSAGE)` で完全一致させ、`toHaveBeenCalledWith(expect.any(String), injected)` で生 Error がサーバーログへ渡っていることを検証。さらに `unexpectedErrorMessage` を一時的に従来の漏洩実装へ戻して新テスト 6 件がすべて Red になることを確認し、復元後に 38 件 green へ戻ることを確認した（検査が空洞化していないことの証明）。
+
+### 判断 6: Tag を所有者スコープ（`(authorId, name)`）にした理由
+* **背景:** CodeRabbit が `src/app/page.tsx` の Tag 一覧（`db.orm.public.Tag.orderBy((t) => t.name.asc()).all()`）を CWE-200 Information Disclosure（Major）として指摘した。`Tag.name` はグローバル一意で、一覧にも解決にも筆者条件がなかったため、ログイン中のユーザーなら誰でも全ユーザーのタグ名を一覧できた。タグ名は自由入力のユーザー生成コンテンツで、病院名・人名・案件名になり得る。先に同名を作った人が名前を占有する（squatting）点、`findUnique` → `create` の 2 段ゆえに同一作者同名の同時入力で `P2002` が起きてユーザーに「処理に失敗しました…」が出ていた点も同じ原因である。ノート側は判断 4 で `where({ id, authorId })` を適用済みで、Tag だけがリポジトリ内で唯一 `authorId` 条件を持たないクエリだった。
+* **決定:** `Tag` に `author` / `authorId` を追加し、一意性を `(authorId, name)` へ下げる（グローバルの `name @unique` は撤去）。一覧も解決も `authorId` を `where` 条件に含め、取得後にフィルタし直さない。これで判断 4 の「比較を忘れた新增クエリが安全側に倒れる」方式がノートとタグの両方に適用され、`authorId` 条件を持たないクエリはゼロになる。
+* **`(authorId, name)` を選んだ理由:** タグの意味は「その筆者にとっての名前」であって、全ユーザーで共有する語彙ではない。筆者ごとに分割すれば同名は衝突せず、各ユーザーが自分の語彙を自由に決められる。文字列の正規化や予約語的な扱いで擬似的に衝突を防ぐ方式は、筆者の意図と無関係に他人の語彙と競合させる点で同じ欠陥を残す。制約を DB の複合ユニークに置くことで、アプリ側が条件を書き落としても同時作成の決着が安全側に定まる。
+* **解決を `upsert` にした理由:** Prisma 8 の ORM ランは `db.orm.<ns>.<Model>.upsert({ create, update, conflictOn })` を持つかたちになっている（`conflictOn` が ON CONFLICT の対象ユニーク制約を選ぶ）。`conflictOn: { authorId, name }` の 1 文に落ちるため、探索と作成の間に別のリクエストが入り込んでも `P2002` の発生源そのものが消える。「呼び出し側の `try/catch` が P2002 を汎用文言へサニタイズしてくれる前提」も不要になった（判断 5 のサニタイズは依然として DB 切断などの予期しない障害専用で、そこは従来どおり呼び出し側で受ける）。開発 DB（PostgreSQL 18）で同じ `(authorId, name)` の upsert を 2 並列実行して同一 id が返ること、`where({ authorId })` が自分の行だけを返すことを実測で確認した。
+* **テストでの担保:** 判断 4 の教訓どおり、Tag のモックは `where` も `upsert` の `conflictOn` も `authorId` を照合する作りとし、`toHaveBeenCalledWith({ create: { name, authorId }, update: {}, conflictOn: { authorId, name } })` で解決条件そのものを固定した。他人所有の同名行を先に作って解決させ、「他人の行 id を参照しない／自分の新行になる／他人の行の所有者は変わらない」も検証する。`Tag.create` のモックには `(authorId, name)` の複合ユニークを再現し、2 並列の作成が失敗しないことを確かめた（旧実装では P2002 で落ち、Red を確認している）。
+* **既存データを保持しない理由:** 既存の `Tag` 行には `authorId` がなく、複数ユーザーのノートが同一 Tag 行を共有しているため、その行を誰のものと決める情報が DB に残っていない（復元先が一意に定まらない）。Phase 6 で `authorId NOT NULL` を `addRequiredColumnToEmptyTable`（空テーブルガード）で追加し、開発 DB の既存ノートを削除してから適用した前例と、同じ方針が最も整合する。そこで移行は `dataTransform` 2 本を ops の先頭に置き、`Note.tagId` を NULL にしてから `Tag` 行を削除したうえで、`Tag_name_key` 撤去 → `authorId` 追加 → `(authorId, name)` ユニーク → `authorId` インデックス → 外部キー、という順にしている（ops に含めたので、開発 DB を作り直す人も同じ手順をそのまま再現できる。`psql` への手逃げはしていない）。Phase 6 と同じく、本番相当の既存データ保持（どのタグを誰のものか決める情報を持つことが前提）とブルーグリーンデプロイ対応はスコープ外。
 
 
