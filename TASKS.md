@@ -88,6 +88,7 @@
 * [x] `noteActions.test.ts` に未認証 4 件と他ユーザー ID（IDOR）3 件を TDD で追加（モック側も `authorId` を照合し、`toHaveBeenCalledWith({ id, authorId })` で呼び出し条件そのものを固定。合計 32 件パス）
 * [x] Server Action の catch が Prisma / PostgreSQL の生エラー情報をクライアントへ返していた問題を共有ヘルパー `src/lib/actionError.ts` で修正（`console.error` で生情報をサーバーログにだけ残し、クライアントへは `UNEXPECTED_ERROR_MESSAGE` を返す）。`noteActions.ts` 4 箇所と `authActions.ts` 2 箇所を統一し、旧 `toErrorMessage` を削除。漏洩検査 6 件を追加して合計 38 件パス
 * [x] CodeRabbit レビュー対応: パスワード検証を UTF-8 バイト数基準へ変更（bcryptjs の 72 バイト切り捨てを登録・ログイン双方で拒否）。proxy は Server Action 要求（`Next-Action` ヘッダー）をリダイレクトせず ActionResult を返す。`NoteItem` のピン/削除と `AuthForm` は Action 失敗・通信例外を画面表示し再ログイン導線を出す
+* [x] CodeRabbit レビュー対応: `registerAction` / `loginAction` の `createSession()` 呼び出し（`AUTH_SECRET` 未設定時に `getSecret()` が例外を投げる経路）を `try/catch` で囲み、`toFailure(unexpectedErrorMessage(error))` で統一結果型に変換。`redirect()` は `NEXT_REDIRECT` 例外を握りつぶさないよう `try` の外に残した。セッション生成失敗時に redirect が呼ばれないこと・環境変数名をクライアントへ返さないことをテスト 3 件で固定（合計 45 件パス）
 * [ ] Tag 名可視性: Tag 名前空間は共有で、他ユーザーの私有ノートに付けたタグ名が全ユーザーに見える。所有者スコープ化は別途課題
 * [ ] 登録時の重複メール専用エラーはアカウント存在列挙の余地が残る。封止にはメール確認フローが必要で本検証リポジトリのスコープ外（ログイン応答は汎用メッセージで統一済み）
 * [x] 移行設計の明文化: `authorId NOT NULL` は `addRequiredColumnToEmptyTable`（空テーブルガード）で追加する設計。開発 DB のみで既存ノートを引き継ぐ移行先所有者を決定できないため、既存データ保持・ブルーグリーンデプロイ対応はスコープ外（NOT NULL 追加の 23502 失敗は実測済み）
