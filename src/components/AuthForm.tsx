@@ -2,7 +2,11 @@
 
 import { useState, useTransition, type FormEvent } from 'react';
 
-import { loginAction, registerAction } from '../app/actions/authActions';
+import {
+  loginAction,
+  registerAction,
+  resendVerificationAction,
+} from '../app/actions/authActions';
 
 type AuthMode = 'login' | 'register';
 
@@ -11,15 +15,27 @@ interface AuthError {
   fieldErrors?: Record<string, string[]>;
 }
 
+// 登録成功の案内は固定文面のみクライアント側に出す。応答には成功メッセージを
+// 載せない（どの分岐でも同一応答にするため、文面は経路と無関係なここで出す）。
+const REGISTER_SUCCESS_NOTICE =
+  '確認メールを送信しました。メール内のリンクから確認を完了するとログインできます。';
+
+// 再送の案内も 1 種の固定文面のみ。未知メールでも確認済みでもレート制限超過でも
+// 同じ文面を出す（違いを出した瞬間、それがアカウント状態の漏えいになる）。
+const RESEND_NOTICE =
+  '入力されたアドレスへの確認メール送信を手配しました。届かない場合は、未登録か有効期限切れの可能性があります。';
+
 export default function AuthForm() {
   const [mode, setMode] = useState<AuthMode>('login');
   const [error, setError] = useState<AuthError | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [isPending, startTransition] = useTransition();
 
-  // モード切替時は前回のエラー表示をクリアする。
+  // モード切替時は前回のエラー・通知表示をクリアする。
   const switchMode = (next: AuthMode): void => {
     setMode(next);
     setError(null);
+    setNotice(null);
   };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>): void => {
@@ -27,10 +43,34 @@ export default function AuthForm() {
     const formData = new FormData(event.currentTarget);
     const email = formData.get('email')?.toString() ?? '';
     const password = formData.get('password')?.toString() ?? '';
+    // インテントは FormData ではなく「クリックされた submit ボタン」が運ぶ。
+    // HTML 仕様上 `new FormData(form)` は押下された submit ボタンの name/value を
+    // 含まない（含めるには `new FormData(form, submitter)` と submitter を渡す必要が
+    // ある）。そのため formData.get('intent') は常に null で、再送は必ずログイン分岐に
+    // 落ちていた。ここでは SubmitEvent の submitter（押された要素そのもの）の
+    // name/value を見て判別する。submitter が無い場合（フィールドで Enter 送信など）
+    // は従来のログイン／新規登録分岐にそのまま落とす。
+    const submitter =
+      event.nativeEvent instanceof SubmitEvent ? event.nativeEvent.submitter : null;
+    const isResend =
+      mode === 'login' &&
+      submitter instanceof HTMLElement &&
+      submitter.getAttribute('name') === 'intent' &&
+      submitter.getAttribute('value') === 'resend';
 
     startTransition(async () => {
       setError(null);
+      setNotice(null);
       try {
+        if (isResend) {
+          const result = await resendVerificationAction(formData);
+          if (result.ok) {
+            setNotice(RESEND_NOTICE);
+            return;
+          }
+          setError({ message: result.error.message, fieldErrors: result.error.fieldErrors });
+          return;
+        }
         const result =
           mode === 'login'
             ? await loginAction({ email, password })
@@ -39,8 +79,12 @@ export default function AuthForm() {
                 password,
                 name: formData.get('name')?.toString() ?? null,
               });
-        // 成功時はサーバー側 redirect('/') が飛ぶため、通常ここには到達しない。
         if (result.ok) {
+          // ログイン成功時はサーバー側 redirect('/') が飛ぶため通常ここには到達しない。
+          // 登録は redirect しない（確認メール待ち）ので、ここで固定の成功案内を出す。
+          if (mode === 'register') {
+            setNotice(REGISTER_SUCCESS_NOTICE);
+          }
           return;
         }
         setError({ message: result.error.message, fieldErrors: result.error.fieldErrors });
@@ -120,6 +164,23 @@ export default function AuthForm() {
               ? 'ログイン'
               : '新規登録'}
         </button>
+        {mode === 'login' && (
+          <div>
+            <button
+              type="submit"
+              name="intent"
+              value="resend"
+              formNoValidate
+              disabled={isPending}
+              className="rounded-md border border-zinc-300 px-4 py-2 text-sm font-medium text-zinc-700 hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              確認メールを再送する
+            </button>
+          </div>
+        )}
+        {notice && (
+          <p className="text-sm text-emerald-700 dark:text-emerald-400">{notice}</p>
+        )}
         {error && <p className="text-sm text-red-600">{error.message}</p>}
       </form>
     </section>
