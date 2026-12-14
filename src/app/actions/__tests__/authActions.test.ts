@@ -365,3 +365,80 @@ describe('予期しない DB エラーは認証失敗の文言と区別し、生
     expect(h.redirect).not.toHaveBeenCalled();
   });
 });
+
+// createSession() は AUTH_SECRET 未設定時などに例外を投げる（src/lib/session.ts の getSecret()）。
+// Server Action は例外を投げず統一結果型を返す規約なので、セッション生成の失敗も
+// ActionResult の失敗に変換しなければならない。redirect() は NEXT_REDIRECT 例外を投げるため
+// 捕捉範囲の外にあり、セッション生成が失敗した時点で redirect は呼ばれてはいけない。
+describe('createSession の失敗は ActionResult の失敗として返す', () => {
+  const AUTH_SECRET_MISSING_MESSAGE =
+    'AUTH_SECRET 環境変数が未設定のため、セッションの署名・検証ができません';
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // 前のテストの mockRejectedValue が残らないよう正常系に戻しておく。
+    h.createSession.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('registerAction: createSession が reject されると汎用メッセージを返し redirect を呼ばない', async () => {
+    const injected = new Error(AUTH_SECRET_MISSING_MESSAGE);
+    h.createSession.mockRejectedValue(injected);
+
+    const result = await registerAction({
+      email: 'sessionfail@example.com',
+      password: 'password123',
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    // 環境変数名など内部情報をクライアントへ返さない。
+    expect(result.error.message).not.toMatch(/AUTH_SECRET/);
+    // ユーザー作成は完了した後に失敗する。生エラーはサーバーログへ出す。
+    expect(h.userCreate).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), injected);
+    expect(h.createSession).toHaveBeenCalledTimes(1);
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+
+  it('loginAction: createSession が reject されると認証失敗の文言ではなく汎用メッセージを返し redirect を呼ばない', async () => {
+    const hash = await bcrypt.hash('password123', 4);
+    state.users.push(newUserRow({ id: 20, email: 'erin@example.com', passwordHash: hash }));
+    const injected = new Error(AUTH_SECRET_MISSING_MESSAGE);
+    h.createSession.mockRejectedValue(injected);
+
+    const result = await loginAction({ email: 'erin@example.com', password: 'password123' });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toMatch(/AUTH_SECRET/);
+    expect(console.error).toHaveBeenCalledTimes(1);
+    expect(console.error).toHaveBeenCalledWith(expect.any(String), injected);
+    expect(h.createSession).toHaveBeenCalledTimes(1);
+    expect(h.redirect).not.toHaveBeenCalled();
+  });
+
+  it('正常系は createSession の完了後に redirect("/") される（順序を壊さない）', async () => {
+    const error = await captureError(() =>
+      registerAction({ email: 'order@example.com', password: 'password123' }),
+    );
+
+    expectRedirectPropagated(error);
+    const [sessionCallOrder] = h.createSession.mock.invocationCallOrder;
+    const [redirectCallOrder] = h.redirect.mock.invocationCallOrder;
+    if (sessionCallOrder === undefined || redirectCallOrder === undefined) {
+      throw new Error('createSession / redirect が呼ばれていません');
+    }
+    expect(redirectCallOrder).toBeGreaterThan(sessionCallOrder);
+  });
+});

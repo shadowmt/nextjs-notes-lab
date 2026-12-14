@@ -121,8 +121,13 @@ export async function registerAction(input: RegisterInput): Promise<ActionResult
     return toFailure(outcome.message);
   }
 
-  // redirect() は NEXT_REDIRECT 例外を投げる。try/catch の外で呼び、例外を握りつぶさない。
-  await createSession(outcome.user);
+  // createSession は AUTH_SECRET 未設定時などに例外を投げる。redirect() は NEXT_REDIRECT 例外を
+  // 投げるため try/catch の外に残し、セッション生成だけを捕捉して ActionResult の失敗に変換する。
+  try {
+    await createSession(outcome.user);
+  } catch (error) {
+    return toFailure(unexpectedErrorMessage(error));
+  }
   redirect('/');
 }
 
@@ -161,8 +166,13 @@ export async function loginAction(input: LoginInput): Promise<ActionResult<Sessi
     return toFailure(outcome.message);
   }
 
-  // redirect() は try/catch の外で呼ぶ。
-  await createSession(outcome.user);
+  // createSession は AUTH_SECRET 未設定時などに例外を投げる。redirect() は NEXT_REDIRECT 例外を
+  // 投げるため try/catch の外に残し、セッション生成だけを捕捉して ActionResult の失敗に変換する。
+  try {
+    await createSession(outcome.user);
+  } catch (error) {
+    return toFailure(unexpectedErrorMessage(error));
+  }
   redirect('/');
 }
 
