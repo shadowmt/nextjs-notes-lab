@@ -7,8 +7,12 @@ const SESSION_COOKIE_NAME = 'notes_session';
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
 
+  // Server Action 要求（Next-Action ヘッダー付き）はリダイレクトせず、
+  // Action 側の getSession() 検証で ActionResult の失敗を返させる
+  // （302 を返すと ActionResult がクライアントへ届かず UI が無反応になる）。
+  const isServerAction = request.headers.has('next-action');
   // リダイレクト先は '/login' 固定。遷移元 URL をパラメータに渡さない（オープンリダイレクトを防ぐ）。
-  if (pathname !== '/login' && !request.cookies.has(SESSION_COOKIE_NAME)) {
+  if (!isServerAction && pathname !== '/login' && !request.cookies.has(SESSION_COOKIE_NAME)) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
