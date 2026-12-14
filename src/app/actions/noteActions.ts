@@ -85,12 +85,14 @@ export async function createNoteAction(input: CreateNoteInput): Promise<ActionRe
   if (!parsed.success) {
     return toValidationError(parsed.error);
   }
-  // 未認証は redirect せず ActionResult の失敗で返す（getSession は null を返すだけ）。
-  const session = await getSession();
-  if (session === null) {
-    return toFailure(AUTH_REQUIRED_MESSAGE);
-  }
   try {
+    // getSession は署名検証失敗なら null を返すだけだが、User 行照会の DB 障害では例外を
+    // 投げるため try の中で呼ぶ（外で呼ぶと ActionResult を迂回して例外が飛ぶ）。
+    const session = await getSession();
+    // 未認証は redirect せず ActionResult の失敗で返す（Note クエリより前に判定する）。
+    if (session === null) {
+      return toFailure(AUTH_REQUIRED_MESSAGE);
+    }
     const note = await db.orm.public.Note.create({
       title: parsed.data.title,
       content: normalizeOptionalText(parsed.data.content),
@@ -110,12 +112,14 @@ export async function updateNoteAction(input: UpdateNoteInput): Promise<ActionRe
     return toValidationError(parsed.error);
   }
   const { id } = parsed.data;
-  const session = await getSession();
-  if (session === null) {
-    return toFailure(AUTH_REQUIRED_MESSAGE);
-  }
-  const ownedBy = { id, authorId: session.userId };
   try {
+    // getSession は User 行照会の DB 障害で例外を投げるため try の中で呼ぶ（未認証は null を返す）。
+    const session = await getSession();
+    // 未認証は DB クエリを発行せず ActionResult の失敗で返す。
+    if (session === null) {
+      return toFailure(AUTH_REQUIRED_MESSAGE);
+    }
+    const ownedBy = { id, authorId: session.userId };
     const existing = await db.orm.public.Note.where(ownedBy).first();
     if (existing === null) {
       return toFailure(NOTE_NOT_FOUND_MESSAGE);
@@ -140,12 +144,14 @@ export async function togglePinNoteAction(id: number): Promise<ActionResult<Note
   if (!parsedId.success) {
     return toValidationError(parsedId.error);
   }
-  const session = await getSession();
-  if (session === null) {
-    return toFailure(AUTH_REQUIRED_MESSAGE);
-  }
-  const ownedBy = { id, authorId: session.userId };
   try {
+    // getSession は User 行照会の DB 障害で例外を投げるため try の中で呼ぶ（未認証は null を返す）。
+    const session = await getSession();
+    // 未認証は DB クエリを発行せず ActionResult の失敗で返す。
+    if (session === null) {
+      return toFailure(AUTH_REQUIRED_MESSAGE);
+    }
+    const ownedBy = { id, authorId: session.userId };
     const existing = await db.orm.public.Note.where(ownedBy).first();
     if (existing === null) {
       return toFailure(NOTE_NOT_FOUND_MESSAGE);
@@ -166,12 +172,14 @@ export async function deleteNoteAction(id: number): Promise<ActionResult<void>> 
   if (!parsedId.success) {
     return toValidationError(parsedId.error);
   }
-  const session = await getSession();
-  if (session === null) {
-    return toFailure(AUTH_REQUIRED_MESSAGE);
-  }
-  const ownedBy = { id, authorId: session.userId };
   try {
+    // getSession は User 行照会の DB 障害で例外を投げるため try の中で呼ぶ（未認証は null を返す）。
+    const session = await getSession();
+    // 未認証は DB クエリを発行せず ActionResult の失敗で返す。
+    if (session === null) {
+      return toFailure(AUTH_REQUIRED_MESSAGE);
+    }
+    const ownedBy = { id, authorId: session.userId };
     const existing = await db.orm.public.Note.where(ownedBy).first();
     if (existing === null) {
       return toFailure(NOTE_NOT_FOUND_MESSAGE);
