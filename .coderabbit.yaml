@@ -25,10 +25,7 @@ reviews:
         日時フィールドは createdAt DateTime @default(now()) @onCreate(now())、updatedAt temporal.UpdatedAt を使用します。
     - path: "src/app/actions/**/*.ts"
       instructions: >-
-        Server Actions は src/lib/session.ts の getSession() を使用してください。
-        未認証時は例外やリダイレクトではなく { ok: false, error: { message: '認証が必要です' } } を返し、DB クエリを発行しないでください。
-        所有者データの where 条件には必ず authorId: session.userId を含めてください。
-        他人所有の ID と存在しない ID は、同一メッセージ・同一処理経路で失敗させてください。
+        認証基盤（セッション・authorId を持つ所有権モデル）は現在未導入のため、getSession() や authorId を前提とした指摘は行わないでください。認証モデルを導入した際に本指示を追記します。
         データを変更後は revalidatePath を呼び出してください。入力は Zod で検証し、any と @ts-ignore / @ts-expect-error は禁止です。
   auto_review:
     enabled: true
