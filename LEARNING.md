@@ -1,6 +1,6 @@
 # LEARNING.md — Next.js 16 / Prisma ORM 8 実測ナレッジ
 
-`nextjs-notes-lab` の Phase 2〜6 で、実際のスレッドビルド・テスト・実行によって確認した挙動のみを記録しています。推測・一般論は含みません。
+`nextjs-notes-lab` の Phase 2〜7 で、実際のスレッドビルド・テスト・実行によって確認した挙動のみを記録しています。推測・一般論は含みません。
 
 ---
 
@@ -56,6 +56,28 @@
 - 日時まわりは `temporal.UpdatedAt` が更新時に自動設定。`createdAt` は `@default(now()) @onCreate(now())` で作成時のみ。アプリ側で手動代入する必要はゼロ（スモークテストで実測）。
 - Server Action からの参照はモデルアクセサ `db.orm.public.<Model>`。`db` は `globalThis` 経由のシングルトン（`src/lib/prisma.ts`）から import させる。Next.js のホットリロードでコネクションが枯渇しないこと確認済み。
 
+### 1.3 一意制約違反は SQLSTATE `23505` で判定する（`P2002` は存在しない）
+
+- メール重複の検出は事前 SELECT をせず、`User.create` の失敗（一意制約違反）に基づいて行う（事前 SELECT は応答と応答時間に分岐差を作り、アカウントの存在列挙を許すため。`src/app/actions/authActions.ts`）。その判定がコード内で必要になったが、**Prisma 8 には 7 以前の `P2002` に相当するエラーコード（dotted code）が存在しない**。実測でもエラーオブジェクトに `code` は無く、載るのは SQL 標準の `sqlState` と制約名 `constraint` だけだった。
+- 判定は `src/lib/dbError.ts` の `isUniqueViolation()` に集約する。型判定は `instanceof` は使わず、`@prisma/orm-family-sql/errors` 提供の静的型述語を使う。
+- 定数 `UNIQUE_VIOLATION_SQLSTATE` は `'23505'`。ドライバのターゲット固有コード（PostgreSQL の `23505`、SQLite の `SQLITE_CONSTRAINT_UNIQUE` / `PRIMARYKEY`）をライブラリがこの値に正規化して `sqlState` に載せる仕様なので（`@prisma/orm-family-sql` の `errors.d.mts` の定数コメント）、判定文は DB ターゲット非依存で書ける。
+
+```ts
+import { SqlQueryError, UNIQUE_VIOLATION_SQLSTATE } from '@prisma/orm-family-sql/errors';
+
+export function isUniqueViolation(error: unknown, constraint?: string): boolean {
+  if (!SqlQueryError.is(error)) {
+    return false;
+  }
+  if (error.sqlState !== UNIQUE_VIOLATION_SQLSTATE) {
+    return false;
+  }
+  return constraint === undefined || error.constraint === constraint;
+}
+```
+
+- 呼び出し側は制約名まで固定して `isUniqueViolation(error, 'User_email_key')`（`src/app/actions/authActions.ts`）。`23503`（外部キー）など別制約の違反は重複として扱わず汎用失敗に回すことをテストで固定している。テストにはモックや素の `Error` ではなく `new SqlQueryError(message, { sqlState: '23505', constraint: 'User_email_key' })` で本物の違反を組み立て、`User.create` の reject に差し込む（PR-1 スパイクで new + options 注入が有効と確認済み、`src/app/actions/__tests__/authActions.test.ts`）。
+
 ---
 
 ## 2. Next.js 16（App Router / cacheComponents / Partial Prerender）
@@ -82,6 +104,12 @@
 
 - `'use client'` が必須。props は `{ error, reset }` で、`reset()` で再取得（Server Component の再レンダリング）を発火。
 - `page.tsx` 内の `<Suspense>` の外側に落ちるため、ルートに配置しておけばデータ取得系の失敗はこのバウンダリが回収する。
+
+### 2.4 `searchParams` は `<Suspense>` の子で読む（`instant-shell-url-data`）
+
+- `/verify-email` はメールのリンクから確認トークンを `searchParams` で受け取る。ページ側で `<Suspense>` の外（App Shell に残す側）から `await searchParams` すると、dev overlay に `instant-shell-url-data`（Next.js 16.3 の Instant Navigations 検証。公式メッセージの frontmatter は `kind: insight`）が出る。`params` / `searchParams` は URL 別のデータなので、バウンダリ外で読むと App Shell が 1 本のリンクに固定され、Partial Prefetching の共有プリフェッチが再利用できなくなる（本リポジトリは `cacheComponents: true` / `partialPrefetching: true`）。公式の代替案 `export const instant = false`（セグメントのブロック許可）については、「For this error, allowing the route to block is rarely the right answer」と公式自身に書かれている。
+- 修正は公式推奨の「`searchParams` の Promise をそのまま子へ渡し、バウンダリ内でのみ await する」パターン。`src/app/verify-email/page.tsx` の見出し・説明文は await せず、Promise を `<Suspense fallback={<VerifyEmailFormFallback />}>` の子へ渡すだけにして、トークンを読むのはフォームコンポーネント内部だけにした。フォールバックは submit ボタンと同じ高さ・パディングの muted な箱を描き、ストリームで流れ込んでもレイアウトがずれないようにする（公式 trade-off 節の「generic spinner はレイアウトシフトを起こす」と同じ注意）。
+- **この構成のコスト**: バウンダリ内で発火した `redirect()` は HTTP 307 として返らない。公式 redirect ドキュメントのとおり、ストリーミング中の redirect はメタタグでクライアント側に出る（Server Action の redirect も JS 有効時は client-side navigation、progressive enhancement のフォーム送信だけが 303、それ以外が 307）。`/verify-email` はトークン無し（・配列）時に Suspense 内のフォームコンポーネントから `redirect('/login')` するため、この遷移はストリーム後のクライアント側 redirect になる。HTTP レベルの 307 を期待して確認すると「来ない」に見える点に注意。
 
 ---
 

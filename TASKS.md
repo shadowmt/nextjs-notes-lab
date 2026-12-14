@@ -94,6 +94,24 @@
 * [ ] 登録時の重複メール専用エラーはアカウント存在列挙の余地が残る。封止にはメール確認フローが必要で本検証リポジトリのスコープ外（ログイン応答は汎用メッセージで統一済み）
 * [x] 移行設計の明文化: `authorId NOT NULL` は `addRequiredColumnToEmptyTable`（空テーブルガード）で追加する設計。開発 DB のみで既存ノートを引き継ぐ移行先所有者を決定できないため、既存データ保持・ブルーグリーンデプロイ対応はスコープ外（NOT NULL 追加の 23502 失敗は実測済み）
 
+### Phase 7: メール確認フローとアカウント列挙の封止（Issue #12）
+* [x] Issue #12 の残課題 3 件（未確認アドレスの第三者先取り占有 / 重複応答によるアカウント列挙 / User 行作成後のセッション発行失敗からの復旧）を Phase 7 として受け、ローカル完結の実装で対応した。**外部メールサービス（SES / SendGrid / Resend 等）は一切使わず**、`compose.yaml` に mailpit（`axllent/mailpit:v1.35.1`）を追加して SMTP `1025`・Web 受信箱 `http://localhost:8025` で受領する
+* [x] `contract.prisma` へ `User.emailVerifiedAt`（確認完了時刻）・`EmailVerification`（`tokenHash` / `expiresAt` / `consumedAt` と `author` リレーション）・`AuthAttempt`（`keyHash` / `createdAt` + `@@index([keyHash, createdAt])`）を追加。`npx prisma contract emit` → `npx prisma migration plan --name add_email_verification` → `npx prisma db migrate` → `npx prisma db verify` を通し、既存ユーザーは backfill で確認済み扱いになることを開発 DB で実測
+* [x] 登録時に確認トークン付きメールを送り、`emailVerifiedAt` が入るまで認証に使えない状態を持つ（Issue #12 課題 1・受け入れ条件 1 項目目）
+* [x] 未確認アドレスでのログインを不可にし、その事実を列挙しない文言（`GENERIC_LOGIN_ERROR`「メールアドレスまたはパスワードが正しくありません」）で返す。対処経路は `/login` の「確認メールを再送する」で明示（課題 1・2 項目目）
+* [x] 確認前アカウントの保持期限を 72 時間と定め、期限超の未確認行は再登録時に `emailVerifiedAt IS NULL` を条件とした guarded delete で削除し、`User_email_key` の占有を解く方針を決定（課題 1・3 項目目）。第三者がアドレスを無期限に占有し続ける状態を時間有限にした
+* [x] 登録応答を同一メッセージ・同一処理経路に揃えた。未知アドレス・確認済み既存・未確認既存・メール送信失敗・レート制限超過のいずれでも `REGISTER_SUCCESS_NOTICE`（「確認メールを送信しました。メール内のリンクから確認を完了するとログインできます。」）を返し、応答差分からアカウント存在を判定できないことをテストで固定（課題 2・1 項目目）
+* [x] 事前 `SELECT` を撤去し、`create` のユニーク制約違反を重複判定の唯一の根拠にした。`SELECT` → `create` の TOCTOU 窓と「重複時だけ別文言」の非対称が同時に消滅。Prisma ORM 8 は `P2002` を返さず PostgreSQL の `SqlQueryError`（SQLSTATE `23505`）として surfacing するため、`src/lib/dbError.ts` の `isUniqueViolation(error, constraint?)` で制約名 `User_email_key` とともに判定する（課題 2・2 項目目。詳細は `LEARNING.md`）
+* [x] 確認メール再送へのレート制限を `AuthAttempt` で実装した。`AUTH_SECRET` を鍵にした HMAC-SHA256 ダイジェストを `keyHash` として 1 試行 1 行 insert し、30 分窓の行数が上限（3 回）を超えた時点で送信しない（課題 2・3 項目目）。**メール平文は DB にもログにも残さない**ため、DB が単体で漏洩してもアドレス一覧が漏れる経路がない。実機でも確認した: 新アドレスで 3 通まで届いた直後の 4 回目クリックは HTTP 200 を返し画面通知も他と同文のまま、mailpit の総数 7→7・当該アドレス宛 4→4（メッセージ ID も不変）で新規配信ゼロ
+* [ ] 登録フォーム自体へのレート制限（IP 単位）は未実装。`AuthAttempt` を発行するのは再送経路のみで、新規登録の試行回数には現在上限がない（課題 2・3 項目目の未完了分として明示）
+* [x] 確認済みアドレスが再登録されたときは受信者にだけ「確認済みアカウントが存在します」系の案内メールを送るが、画面応答は他経路と同一文言のままにした。メールの有無が画面差分に現れない（課題 2・4 項目目）
+* [x] 課題 3 の中間状態は、登録処理から `createSession()` を呼ばなくすることで構造的に消した。登録は「User 行 + 確認トークン + メール送信」で完了し、セッション発行は確認完了後のログイン時にだけ起きる。残った中間状態は「User 行とトークンは作れたがメール送信が失敗」で、応答は成功のまま（送信失敗を画面に出すと存在列挙になる）相関 ID 付き JSON をサーバーログへ残し、復旧は再送経路に一本化した（課題 3・1・2 項目目）
+* [x] 上記の中間状態と安全不変条件を Vitest の TDD で固定（課題 3・3 項目目）。`src/app/actions/__tests__/authActions.test.ts` は現 **78 件**（line 92 の「45 件」はその時点の履歴数。Phase 7 で再送の正常系・異常系・ウィンドウ境界・`keyHash` が平文を含まないこと・全経路の応答一致などを追加した）
+* [x] 確認は `POST` でだけ行う。`GET /verify-email` は画面を描画するだけで DB を触らない（メーラーのリンクプリフェッチやセキュリティスキャナの自動開封で誤確認させないため）。トークンは SHA-256 digest で検索し、消費済み・有効期限切れ・存在しないは同一に invalid へ導く。`consumedAt` で単一使用なので同じリンクの再押下は invalid になる
+* [x] `src/proxy.ts` は `/verify-email` を未認証で許可（確認リンクを踏んだ時点ではまだログインしていない）。Server Action 要求（`Next-Action` ヘッダー）は既存の bypass で守り、実効的な認可判定は Server Action 側に置いたまま（判断 3 の方針を維持）
+* [x] `instant-shell-url-data`（Cache Components が `searchParams` の直読みを指摘する非 blocking insight）へ対応し、`/login` と `/verify-email` の `await searchParams` を `<Suspense>` 境界内の async child へ移動。dev ログの insight 再発 0、verified / invalid バナーの whitelist 表示、no-token の `/login` 遷移、確認済みトークン再使用の invalid をブラウザ実機で確認
+* [x] 「確認メールを再送する」ボタンが `resendVerificationAction` を呼ぶ経路。Server Action 層のテスト 78 件はすべて green だったが、ブラウザ実機 e2e で**ボタンが `loginAction` を撃っていた**ことを検出した（`next-action` ID がログイン押下と同一 `403cebe7…`、mailpit の再送メール 0 件）。`new FormData(form)` は仕様上、押下された submit ボタンの `name`/`value` を含まないため `formData.get('intent')` が常に `null` で、常にログイン分岐へ落ちていた。押下ボタン（`SubmitEvent.submitter`）で判定するよう修正し、再送ボタンへ `formNoValidate` を付けてパスワード未入力でも再送できるようにした。修正後は `next-action` が再送 `40c66cc3…` / ログイン `403cebe7…` / 登録 `40b9816d…` の 3 系統に分離し、新アドレスでの再送 3 通が mailpit に届くことを実測（**自動テストが緑でも経路が繋がっていない**このクラスの欠陥は Client Component のテスト基盤がないため実機確認に依存し、そこは残課題として残す）
+
 ---
 
 ## 3. 主要な設計判断と根拠
@@ -137,5 +155,16 @@
 * **解決を `upsert` にした理由:** Prisma 8 の ORM ランは `db.orm.<ns>.<Model>.upsert({ create, update, conflictOn })` を持つかたちになっている（`conflictOn` が ON CONFLICT の対象ユニーク制約を選ぶ）。`conflictOn: { authorId, name }` の 1 文に落ちるため、探索と作成の間に別のリクエストが入り込んでも `P2002` の発生源そのものが消える。「呼び出し側の `try/catch` が P2002 を汎用文言へサニタイズしてくれる前提」も不要になった（判断 5 のサニタイズは依然として DB 切断などの予期しない障害専用で、そこは従来どおり呼び出し側で受ける）。開発 DB（PostgreSQL 18）で同じ `(authorId, name)` の upsert を 2 並列実行して同一 id が返ること、`where({ authorId })` が自分の行だけを返すことを実測で確認した。
 * **テストでの担保:** 判断 4 の教訓どおり、Tag のモックは `where` も `upsert` の `conflictOn` も `authorId` を照合する作りとし、`toHaveBeenCalledWith({ create: { name, authorId }, update: {}, conflictOn: { authorId, name } })` で解決条件そのものを固定した。他人所有の同名行を先に作って解決させ、「他人の行 id を参照しない／自分の新行になる／他人の行の所有者は変わらない」も検証する。`Tag.create` のモックには `(authorId, name)` の複合ユニークを再現し、2 並列の作成が失敗しないことを確かめた（旧実装では P2002 で落ち、Red を確認している）。
 * **既存データを保持しない理由:** 既存の `Tag` 行には `authorId` がなく、複数ユーザーのノートが同一 Tag 行を共有しているため、その行を誰のものと決める情報が DB に残っていない（復元先が一意に定まらない）。Phase 6 で `authorId NOT NULL` を `addRequiredColumnToEmptyTable`（空テーブルガード）で追加し、開発 DB の既存ノートを削除してから適用した前例と、同じ方針が最も整合する。そこで移行は `dataTransform` 2 本を ops の先頭に置き、`Note.tagId` を NULL にしてから `Tag` 行を削除したうえで、`Tag_name_key` 撤去 → `authorId` 追加 → `(authorId, name)` ユニーク → `authorId` インデックス → 外部キー、という順にしている（ops に含めたので、開発 DB を作り直す人も同じ手順をそのまま再現できる。`psql` への手逃げはしていない）。Phase 6 と同じく、本番相当の既存データ保持（どのタグを誰のものか決める情報を持つことが前提）とブルーグリーンデプロイ対応はスコープ外。
+
+### 判断 7: メール確認を「アドレス所有の証明」として設計し、登録応答を一律にした理由
+* **背景:** Issue #12 の 3 課題（他人のアドレスの先取り占有 / 重複応答による列挙 / User 行作成後のセッション発行失敗）は、**メールアドレスの所有確認が存在しない**という単一の根から生じていた。ログイン側は `GENERIC_LOGIN_ERROR` に統一済みなのに登録側だけ「既に登録されています」を返しており、この非対称を閉じるには所有証明そのものが必要だった。
+* **決定:** `User.emailVerifiedAt` を持ち、登録直後のアカウントは認証に使えない状態にする。所有の証明は「メールに届いたリンクを能動的に踏んだ者」ただ一つとし、DB の `emailVerifiedAt` はその事実の記録に過ぎない、と定義した。
+* **確認を `POST` に限定した理由:** `GET /verify-email` で確認してしまうと、メーラーの安全プレビュー・リンクスキャナ・bot の自動開封だけでアカウントが有効化されうる（受信者が読んだ事実が不要になり、「メールに届いた者が所有者」という前提が崩れる）。確認はボタンの POST に限って、受信者がリンクを開いた行為を条件にする。トークンは平文を保存せず SHA-256 digest、TTL 24 時間、`consumedAt` で単一使用。
+* **応答を一律にした理由:** 「登録済みです」「確認済みです」「送信に失敗しました」を返すと、その差分そのものがアカウント列挙のオラクルになる。未知 / 確認済み / 未確認 / メール送信失敗 / レート制限超過を同一文言・同一経路に揃え、**メール送信の成否を画面に出さない**。ユーザーに伝えるべき情報は対処経路（再送）であり、それは全経路共通で表示される。
+* **`authenticate` で `bcrypt.compare` を `emailVerifiedAt` チェックの前に置いた理由:** 確認状態を先に弾くと、「パスワードは正しいが未確認」のアカウントだけが別の応答・別の応答時間になり、未確認アカウントの存在を外部から測れる。検証順序を揃えてタイミング差を作らない。
+* **`AuthAttempt` に `keyHash`（HMAC-SHA256）を持たせた理由:** 再送制限はアドレス単位の試行回数が欲しいが、`email` 平文で入れると DB 単体の漏洩時にアドレス一覧そのものが漏れ、列挙防止という目的と矛盾する。`AUTH_SECRET` を鍵にした固定長ダイジェストなら、`@@index([keyHash, createdAt])` から範囲カウントが SQL ででき、ログにも平文を出さない。同一アドレスからの連続試行だけを数えられれば必要十分。
+* **保持期限 72 時間と guarded delete:** 未確認行が `email` ユニークを占有し続けることが課題 1 の本体なので、時間有限にして解除する。削除は `where { id, emailVerifiedAt: null }` と、**判定してから消す**のではなく**条件に安全側を含める**形にした（判断 4 と同じ方式で、確認済み行を削除する事故を構造的に起こせない）。保持期限超の未確認行への再登録は「最新のリクエストを正とする（乗り取り）」、期限内は「トークン回転＋再送で既存アカウントを尊重する」と分け、どちらの側でも受信者本人だけが次の一手を打てる状態にしている。
+* **登録から `createSession()` を外した理由:** 課題 3 の「User 行は作れたがセッション発行に失敗」は、登録とセッション発行を同時にやるから生じる中間状態だった。メール確認を入れる以上、登録時点で認証させる意味はない。セッション発行を確認完了後のログインへ移せば中間点そのものが消える。残る失敗（メール送信失敗）はユーザー側に回復手段（再送）があるため、ログのみで足りると判断した。
+* **実測で判明した教訓（`new FormData(form)` と submit ボタン）:** Server Action 層のテスト 78 件が green のまま、`/login` の「確認メールを再送する」は実際には `loginAction` を呼んでいた。HTML 仕様上 `new FormData(form)` は**押下された submitter の `name`/`value` を含まない**（含めるには `new FormData(form, submitter)` と第二引数に渡す必要がある）。ボタンの意図で分岐するなら FormData ではなく `SubmitEvent.submitter` を見ねばならない。テストが Action 境界しか覆っていないと、UI と Action の結線はこのように無検証で残る。Client Component のテスト基盤（Testing Library 等）を整備するまで、この層の確認は実機手順として明示する。
 
 
