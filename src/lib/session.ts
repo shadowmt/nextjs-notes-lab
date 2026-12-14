@@ -3,8 +3,25 @@ import { cookies } from 'next/headers';
 import { redirect } from 'next/navigation';
 import { cache } from 'react';
 
+import { db } from './prisma';
+
 /** セッション Cookie 名。proxy / ログイン画面など複数箇所共通の正。 */
 export const SESSION_COOKIE_NAME = 'notes_session';
+
+/**
+ * JWT の iat と User.createdAt を比較するときの許容誤差（秒）。
+ *
+ * 塞ぐ脅威: 開発 DB を再作成した際に AUTH_SECRET をローテーションしないと、
+ * PostgreSQL の autoincrement によって id が 1 から振り直され、旧 DB で id=1 だった
+ * 人のセッション Cookie が、新 DB では id=1 を採番された「別人」のセッションとして
+ * 署名検証（同じ鍵なので）をそのまま通ってしまう。そこで User 行を実参照したうえで
+ * 「トークンの発行時刻 (iat) がその行の生成時刻 (createdAt) より前」なら、その行が
+ * 存在しなかった頃に発行された Token として無効化する。
+ * createdAt は PostgreSQL の now()、iat はアプリ側の時計で決まるため、両者のズレを
+ * 吸収する余裕として 60 秒を与える（60 秒以内に作成されたアカウントへ即ログインした
+ * 正当なセッションを誤って切らないための猶予でもある）。
+ */
+export const SESSION_CREATED_AT_GRACE_SECONDS = 60;
 
 /** 署名済み JWT に格納し、検証後に復元する最小のユーザー情報。 */
 export interface SessionUser {
@@ -82,6 +99,24 @@ const getSessionUncached = cache(async (): Promise<SessionUser | null> => {
   const userId = payload['userId'];
   const email = payload['email'];
   if (typeof userId !== 'number' || typeof email !== 'string') {
+    return null;
+  }
+
+  // iat が無い Token は createdAt との比較ができないため無効扱い（DB は引かない）。
+  const iat = payload['iat'];
+  if (typeof iat !== 'number') {
+    return null;
+  }
+
+  // User 行の実在確認。削除済みユーザーの Cookie を署名が通っても通さない。
+  const user = await db.orm.public.User.where({ id: userId }).first();
+  if (user === null) {
+    return null;
+  }
+
+  // 行が生まれる前に発行された Token（AUTH_SECRET 据え置きでの DB 再作成で id が
+  // 別人に再採番された旧 Cookie）は、id が一致しても別人のセッションなので無効化する。
+  if (iat < Math.floor(user.createdAt.getTime() / 1000) - SESSION_CREATED_AT_GRACE_SECONDS) {
     return null;
   }
 
