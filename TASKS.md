@@ -115,6 +115,7 @@
 * **残課題:**
   * `src/proxy.ts` は Cookie の**有無**しか見ておらず、署名検証はしていない。多層防御として proxy 側で署名検証を行うことは未実施（実効的な検証は Server Component の `verifySession()` と Server Action の `getSession()` に置いている）。
   * 旧記録（実測 `notes_session=aaa.bbb.ccc` で `GET /` が 200）は、`src/app/page.tsx` が `verifySession()` を呼ぶ**前**の状態。現状のコードでは同じ不正 Cookie は検証失敗 → `/login` へリダイレクトする経路になるが、ブラウザ実機での再確認は未実施。
+  * CodeRabbit 指摘「開発 DB を再作成した際に `AUTH_SECRET` をローテーションしないと、autoincrement で id が別人に再採番され、旧 DB 発行の署名済み Cookie が新 DB で通る」へ二段構えで対応した。運用側は README の開発 DB 再作成手順で `AUTH_SECRET` の再生成を必須と明記し、コード側は `getSession()` が `User` 行の実在を確認したうえで `iat < createdAt − 60秒` の Token（その行が生まれる前に発行されたもの）を無効化する。いずれも欠けると旧 Cookie が通り得る相互補完で、実装は `src/lib/session.ts` と `src/lib/__tests__/session.test.ts` に固定した。
 
 ### 判断 4: 認可を「所有者スコープのクエリ条件」で実装した理由
 * **背景:** 認証が入っても、`updateNoteAction` / `deleteNoteAction` / `togglePinNoteAction` が `where: { id }` で触っていると、クライアントが他人のノート ID を指定すると更新・削除が成立する（IDOR）。UI 側で自分のノートだけ表示することは防御にならない。

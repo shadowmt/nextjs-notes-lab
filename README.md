@@ -91,7 +91,7 @@ openssl rand -base64 32
 podman compose up -d
 ```
 
-PostgreSQL の初期化後に認証情報を変更しても、既存の `postgres_data` ボリュームには反映されません。開発 DB を作り直す場合は必要なデータを退避してからボリュームを別途削除してください。
+PostgreSQL の初期化後に認証情報を変更しても、既存の `postgres_data` ボリュームには反映されません。開発 DB を作り直す場合は必要なデータを退避してからボリュームを別途削除し、**あわせて `AUTH_SECRET` を `openssl rand -base64 32` で再生成してください**。鍵を据え置いたまま DB だけ再作成すると、`User` の id が autoincrement で 1 から振り直されて別人に再採番され、旧 DB で発行されたセッション Cookie が署名検証を通ってしまい、新 DB の別ユーザーのノートを他人が読み書きできる状態になります。コード側にも防御として、Cookie の発行時刻（`iat`）がその `User` 行の作成時刻（`createdAt`）より前ならセッションを無効化するガードを `src/lib/session.ts` に入れてあります。鍵のローテーション自体は上記のとおり必須であり、ガードはあくまで取り残し時の被害限定です。
 
 *(※ Docker 環境の場合は `docker compose up -d` を実行してください)*
 
