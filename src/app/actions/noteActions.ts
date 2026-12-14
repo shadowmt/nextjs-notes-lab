@@ -62,7 +62,11 @@ function normalizeOptionalText(value: string | null | undefined): string | null 
   return trimmed === '' ? null : trimmed;
 }
 
-/** タグ名を解決して tagId を返す。未指定なら null、存在しなければ新規作成する。 */
+/**
+ * タグ名を解決して tagId を返す。未指定なら null、存在しなければ新規作成する。
+ * 自分の DB 呼び出しを try/catch で囲まないため、呼び出し側は必ず `try` の中で呼ぶこと
+ * （外から呼ぶと Prisma の生エラーが `unexpectedErrorMessage()` を経ずにクライアントへ出る）。
+ */
 async function resolveTagId(tagName: string | null | undefined): Promise<number | null> {
   const name = normalizeOptionalText(tagName);
   if (name === null) {
