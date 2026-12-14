@@ -18,6 +18,16 @@ services:
       timeout: 5s
       retries: 5
 
+  # ローカル開発用の SMTP サーバ＋Web 受信箱（http://localhost:8025）。
+  # 認証なしの素の SMTP として使い、EMAIL_TRANSPORT=smtp 時にここへ投げる。
+  mailpit:
+    image: docker.io/axllent/mailpit:v1.35.1
+    container_name: nextjs-notes-mailpit
+    restart: unless-stopped
+    ports:
+      - "1025:1025"
+      - "8025:8025"
+
 volumes:
   postgres_data:
 
