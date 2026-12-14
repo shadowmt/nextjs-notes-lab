@@ -8,10 +8,13 @@ import { z } from 'zod';
 
 import { unexpectedErrorMessage } from '../../lib/actionError';
 import { sendExistingAccountNotice, sendVerificationEmail } from '../../lib/authEmails';
+import { clientIpBucket } from '../../lib/clientIp';
 import { isUniqueViolation } from '../../lib/dbError';
 import {
   hashVerificationToken,
   newVerificationToken,
+  REGISTER_IP_MAX_ATTEMPTS,
+  REGISTER_IP_WINDOW_MINUTES,
   RESEND_MAX_ATTEMPTS,
   RESEND_WINDOW_MINUTES,
   unverifiedAccountCutoff,
@@ -143,12 +146,17 @@ async function issueVerificationToken(authorId: number): Promise<string> {
 }
 
 /**
- * AuthAttempt を数えるキー。メール平文は DB にもログにも残さず、AUTH_SECRET を鍵にした
+ * AuthAttempt を数えるキー。メール平文も IP も DB にもログにも残さず、AUTH_SECRET を鍵にした
  * HMAC-SHA256（hex）だけを載せる。鍵をローテーションすればカウンタは振り出しに戻る
  * （レート制限は永続的な罰ではなく、短時間の洪水抑制だと明言する）。
+ *
+ * `scope` は `ip:<IP バケット>` / `mail:<正規化メール>` のようにドメイン接頭辞を付ける。
+ * 接頭辞は領域分離で、IP 単位のカウンタとメールボックス単位のカウンタが同じ行を
+ * 共有する余地を消す（裸の値同士だと、とある IP とメールアドレスがハッシュ以前に
+ * 同じ文字列になり、両者の洪水が互いの予算を潰し合う）。
  */
-function attemptKeyHash(secret: string, normalizedEmail: string): string {
-  return createHmac('sha256', secret).update(normalizedEmail, 'utf8').digest('hex');
+function attemptKeyHash(secret: string, scope: string): string {
+  return createHmac('sha256', secret).update(scope, 'utf8').digest('hex');
 }
 
 type RegisterOutcome = { kind: 'sent' } | { kind: 'error'; message: string };
@@ -226,13 +234,63 @@ async function registerUser(
  * 自分でログインするまで、認証済み状態を作らない（Issue #12 の
  * 「User 作成後のセッション発行失敗」論点も、セッションを発行しないことで消滅する）。
  * 成功時の案内文面はクライアント側（AuthForm）の固定文面だけを使い、応答には載せない。
+ *
+ * レート制限（IP バケット単位・メールボックス単位）はユーザー作成より前に置く。
+ * 順序が意味を持つのは:
+ *  1. バリデーション失敗は数えない。形式の崩れたゴミ送信でカウンタを消費させると、
+ *     機械的な洪水が正当な登録者自身のバケットを閉じる（自己 DoS）。
+ *  2. 鍵（AUTH_SECRET）が無いまま DB へ進むと、全員ぶんの試行を 1 つの空キーで数えて
+ *     ウィンドウ全体が閉じる。設定障害は汎用失敗で止め、メールも DB も触らない
+ *     （resendVerificationAction と同じ）。
+ *  3. 上限超過時はユーザー作成・トークン発行・送信へ一切進まない。以降の DB ワークへ
+ *     進むと、超過時だけ速くなるタイミング差を存在列挙に使う隙を与える。なお
+ *     メール配信の所要時間は `deliverEmail` が SMTP を await し失敗を握りつぶす時点で
+ *     すでに揺れているので、この早期 return は新たなクラスのタイミングリークを加えない。
+ * 超過しても AuthAttempt の挿入は両キー分残す（カウンタは応答と無関係に増える）。
+ * 絞られた人の復旧は「ウィンドウが明つのを待つ」ことに委ねる。復旧ガイダンスを応答に
+ * 載せた瞬間、超過そのものが応答差分として漏れる（再送は IP では数えないので、
+ * IP 側だけで絞られた人はログイン画面の「確認メールを再送する」から進める）。
  */
 export async function registerAction(input: RegisterInput): Promise<ActionResult<void>> {
   const parsed = registerSchema.safeParse(input);
   if (!parsed.success) {
     return toValidationError(parsed.error);
   }
-  const outcome = await registerUser(parsed.data.email, parsed.data.password, parsed.data.name);
+  const email = parsed.data.email;
+
+  const secret = process.env['AUTH_SECRET'];
+  if (secret === undefined || secret === '') {
+    const message = unexpectedErrorMessage(
+      new Error('AUTH_SECRET 環境変数が未設定のため、登録のレート制限キーを生成できません'),
+    );
+    return toFailure(message);
+  }
+
+  try {
+    const now = new Date();
+    const ipBucket = await clientIpBucket();
+    const ipKeyHash = attemptKeyHash(secret, `ip:${ipBucket}`);
+    const mailKeyHash = attemptKeyHash(secret, `mail:${email}`);
+    await db.orm.public.AuthAttempt.create({ keyHash: ipKeyHash });
+    await db.orm.public.AuthAttempt.create({ keyHash: mailKeyHash });
+
+    const ipWindowStart = new Date(now.getTime() - REGISTER_IP_WINDOW_MINUTES * 60 * 1000);
+    const ipAttempts = await db.orm.public.AuthAttempt.where({ keyHash: ipKeyHash })
+      .where((attempt) => attempt.createdAt.gte(ipWindowStart))
+      .aggregate((aggregate) => ({ recent: aggregate.count() }));
+    // メールボックスの予算は再送と共有（RESEND_*）。
+    const mailWindowStart = new Date(now.getTime() - RESEND_WINDOW_MINUTES * 60 * 1000);
+    const mailAttempts = await db.orm.public.AuthAttempt.where({ keyHash: mailKeyHash })
+      .where((attempt) => attempt.createdAt.gte(mailWindowStart))
+      .aggregate((aggregate) => ({ recent: aggregate.count() }));
+    if (ipAttempts.recent > REGISTER_IP_MAX_ATTEMPTS || mailAttempts.recent > RESEND_MAX_ATTEMPTS) {
+      return { ok: true, data: undefined };
+    }
+  } catch (error) {
+    return toFailure(unexpectedErrorMessage(error));
+  }
+
+  const outcome = await registerUser(email, parsed.data.password, parsed.data.name);
   if (outcome.kind === 'error') {
     return toFailure(outcome.message);
   }
@@ -267,7 +325,10 @@ export async function resendVerificationAction(formData: FormData): Promise<Acti
 
   try {
     const now = new Date();
-    const keyHash = attemptKeyHash(secret, email);
+    // `mail:` は登録と同じメールボックスカウンタを見るためのドメイン接頭辞。登録と再送は
+    // どちらも「その受信箱へメールを 1 通入れる」出来事なので、予算を分けると
+    // 重複登録の経路がそのまま送信洪水の増幅器になる（登録で 3 通、再送で 3 通…と往復できる）。
+    const keyHash = attemptKeyHash(secret, `mail:${email}`);
     // 試行は応答と無関係に必ず残す（後から「送らなかった」ことを応答で教えないため、
     // 数える側は結果に分岐しない）。
     await db.orm.public.AuthAttempt.create({ keyHash });

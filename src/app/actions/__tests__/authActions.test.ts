@@ -104,6 +104,14 @@ const h = vi.hoisted(() => ({
   createSession: vi.fn<(user: { userId: number; email: string }) => Promise<void>>(),
   deleteSession: vi.fn<() => Promise<void>>(),
   redirect: vi.fn<(url: string) => never>(),
+  headers: vi.fn<() => Promise<Headers>>(),
+}));
+
+// clientIp.ts が読む next/headers。登録レート制限は x-forwarded-for の中身でバケットを
+// 変えるので、テスト側から Headers を丸ごと差し替えられるようにしておく（session.test.ts
+// の cookies と同じ差し込み方）。既定は「ヘッダ無し」＝ unknown バケット。
+vi.mock('next/headers', () => ({
+  headers: h.headers,
 }));
 
 vi.mock('../../../lib/prisma', () => ({
@@ -250,11 +258,13 @@ function firstCall<const T extends readonly unknown[]>(fn: {
 
 const TEST_AUTH_SECRET = 'unit-test-auth-secret';
 
-// レート制限キーの導出規約（HMAC-SHA256(key = AUTH_SECRET, msg = 正規化メール)）を
+// レート制限キーの導出規約（HMAC-SHA256(key = AUTH_SECRET, msg = スコープ文字列)）を
 // テスト側で 1 箇所に書いておく。fixture が数えるカウンタと本実装が読むカウンタが
-// 同じキーでなければならないため、導出を偽ると全 resend テストが落ちる。
-function attemptKeyHash(normalizedEmail: string): string {
-  return createHmac('sha256', TEST_AUTH_SECRET).update(normalizedEmail, 'utf8').digest('hex');
+// 同じキーでなければならないため、導出を偽ると全レート制限テストが落ちる。
+// スコープは `ip:<バケット>` / `mail:<正規化メール>` のようにドメイン接頭辞を付ける
+// （IP 用のカウンタとメールボックス用のカウンタが同じ行を共有しないための領域分離）。
+function attemptKeyHash(scope: string): string {
+  return createHmac('sha256', TEST_AUTH_SECRET).update(scope, 'utf8').digest('hex');
 }
 
 /** User.create の最初の呼び出し引数を型安全に取り出す。未呼び出しなら失敗させる。 */
@@ -375,19 +385,51 @@ function applyDefaultMockBehaviour(): void {
   h.sendExistingAccountNotice.mockResolvedValue(undefined);
   h.sendEmail.mockResolvedValue(undefined);
   h.createSession.mockResolvedValue(undefined);
+  // 既定は「プロキシヘッダ無し」。unknown バケットに倒れるので、個々のテストが
+  // setRequestHeaders() で上書きするまで全員ぶんの試行が 1 バケットに数えられる。
+  h.headers.mockResolvedValue(new Headers());
   // Next.js の redirect は例外を投げる。sentinel を投げて呼び出しを検出する。
   h.redirect.mockImplementation(() => {
     throw new Error(REDIRECT_SENTINEL);
   });
 }
 
+/** リクエストヘッダを差し替える（x-forwarded-for / x-real-ip の解決順を検証するため）。 */
+function setRequestHeaders(init: HeadersInit): void {
+  h.headers.mockResolvedValue(new Headers(init));
+}
+
+/** 数えさせたいキーの試行行を敷く（scope は `ip:<バケット>` / `mail:<正規化メール>`）。 */
+function seedAttempts(scope: string, minutesAgoList: number[]): void {
+  const keyHash = attemptKeyHash(scope);
+  minutesAgoList.forEach((minutesAgo, index) => {
+    state.attempts.push({
+      id: 7000 + index,
+      keyHash,
+      createdAt: new Date(Date.now() - minutesAgo * 60 * 1000),
+    });
+  });
+}
+
+/** AuthAttempt.create に渡された keyHash 一覧（挿入順）。 */
+function insertedKeyHashes(): string[] {
+  return h.authAttemptCreate.mock.calls.map((call) => call[0].keyHash);
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
+  // 登録も再送もレート制限キーに AUTH_SECRET を使う。全体で stub しておき、
+  // 「未設定なら汎用失敗」の経路だけ個別に '' へ差し替える。
+  vi.stubEnv('AUTH_SECRET', TEST_AUTH_SECRET);
   state.users = [];
   state.verifications = [];
   state.attempts = [];
   clock = 100;
   applyDefaultMockBehaviour();
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
 });
 
 describe('registerAction', () => {
@@ -1109,7 +1151,7 @@ describe('resendVerificationAction', () => {
     for (const minutesAgo of [1, 2, 3]) {
       state.attempts.push({
         id: 900 + minutesAgo,
-        keyHash: attemptKeyHash('spammy@example.com'),
+        keyHash: attemptKeyHash('mail:spammy@example.com'),
         createdAt: new Date(Date.now() - minutesAgo * 60 * 1000),
       });
     }
@@ -1129,7 +1171,7 @@ describe('resendVerificationAction', () => {
     state.users.push(
       newUserRow({ id: 340, email: 'slowpoke@example.com', passwordHash: 'hash' }),
     );
-    const keyHash = attemptKeyHash('slowpoke@example.com');
+    const keyHash = attemptKeyHash('mail:slowpoke@example.com');
     for (const minutesAgo of [31, 5, 6]) {
       state.attempts.push({
         id: 910 + minutesAgo,
@@ -1218,7 +1260,7 @@ describe('resendVerificationAction', () => {
     state.users.push(
       newUserRow({ id: 353, email: 'iso-spam@example.com', passwordHash: 'hash' }),
     );
-    const spamKeyHash = attemptKeyHash('iso-spam@example.com');
+    const spamKeyHash = attemptKeyHash('mail:iso-spam@example.com');
     for (const minutesAgo of [1, 2, 3]) {
       state.attempts.push({
         id: 920 + minutesAgo,
@@ -1251,7 +1293,7 @@ describe('resendVerificationAction', () => {
       expect(arg.keyHash).toMatch(/^[0-9a-f]{64}$/);
     }
     // 同じ正規化メールから決定的（同じキーで数えられる）ことと、導出規約そのもの。
-    const expectedKeyHash = attemptKeyHash('leak-me@example.com');
+    const expectedKeyHash = attemptKeyHash('mail:leak-me@example.com');
     expect(inserted[0]?.keyHash).toBe(expectedKeyHash);
     expect(inserted[1]?.keyHash).toBe(expectedKeyHash);
     // 書き込むカウンタと読むカウンタが同じキー。
@@ -1267,6 +1309,19 @@ describe('resendVerificationAction', () => {
       ...h.authAttemptCreate.mock.calls,
     ]);
     expect(dbCallArgs).not.toContain('Leak-Me@Example.COM');
+  });
+
+  it('キーは mail: プレフィックス付きスコープ（裸のメールの HMAC では数えない）', async () => {
+    const email = 'prefixed-resend@example.com';
+
+    await resendVerificationAction(resendForm(email));
+
+    const keyHash = firstCall(h.authAttemptCreate)[0].keyHash;
+    expect(keyHash).toBe(attemptKeyHash(`mail:${email}`));
+    // 裸のメール値で数えていないこと（裸の値が混ざると登録側のカウンタとずれる）。
+    expect(keyHash).not.toBe(attemptKeyHash(email));
+    // 読むカウンタも同じスコープ。登録の mail: キーと同じ行を見る＝予算が共有である。
+    expect(firstCall(h.authAttemptWhere)[0]).toEqual({ keyHash: attemptKeyHash(`mail:${email}`) });
   });
 
   it('AUTH_SECRET 未設定: メールも DB も触らず汎用失敗（設定障害を認証失敗の文言に偽装しない）', async () => {
@@ -1289,6 +1344,205 @@ describe('resendVerificationAction', () => {
     expect(h.sendVerificationEmail).not.toHaveBeenCalled();
     expect(errorSpy).toHaveBeenCalledTimes(1);
     errorSpy.mockRestore();
+  });
+});
+
+// 登録のレート制限（Issue #12 の「IP／アドレス単位」）。
+// 数える軸は 2 つ。IP バケット（機械的な大量登録の洪水）とメールボックス（重複登録の
+// 経路を経由した送信洪水）。いずれも超えたときは「作らない・送らない」だけで、応答は
+// 成功と完全一致させる。超過を応答に出した瞬間、レート制限の状態がアカウントの存在情報と
+// 混ざって漏れる（resendVerificationAction と同じ不変条件）。
+describe('registerAction のレート制限（IP バケット単位・メールボックス単位）', () => {
+  const IP = '203.0.113.7';
+  const PASSWORD = 'password123';
+
+  /** authAttemptRange に記録された gte 述語から、DB へ渡したウィンドウ長（分）を取り出す。 */
+  function recordedWindowMinutes(callIndex: number): number {
+    const recorded = h.authAttemptRange.mock.calls[callIndex]?.[0];
+    if (recorded === undefined || recorded.field !== 'createdAt' || recorded.op !== 'gte') {
+      throw new Error('createdAt の gte 述語が記録されていません');
+    }
+    return (Date.now() - recorded.value.getTime()) / 60_000;
+  }
+
+  it('同一 IP バケットからウィンドウ内 11 回目: 成功応答のまま User 作成もメールもなし、挿入だけ両キー分残る', async () => {
+    setRequestHeaders({ 'x-forwarded-for': IP });
+    seedAttempts(`ip:${IP}`, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    const result = await registerAction({ email: 'eleventh@example.com', password: PASSWORD });
+
+    expect(result).toEqual({ ok: true, data: undefined });
+    // カウンタは応答と無関係に増える（超過時だけ挿入を省くと、DB 差分から超過状態が読める）。
+    expect(insertedKeyHashes()).toEqual([
+      attemptKeyHash(`ip:${IP}`),
+      attemptKeyHash('mail:eleventh@example.com'),
+    ]);
+    // 以降の DB ワークへ進まない（存在列挙に使えるタイミング差を残さない）。
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.userWhere).not.toHaveBeenCalled();
+    expect(h.verificationCreate).not.toHaveBeenCalled();
+    expect(h.sendVerificationEmail).not.toHaveBeenCalled();
+    expect(h.sendExistingAccountNotice).not.toHaveBeenCalled();
+  });
+
+  it('IP ウィンドウは 60 分の算術（61 分以上前は数えない）: 10 件敷いても 11 件目は作成・送信される', async () => {
+    setRequestHeaders({ 'x-forwarded-for': IP });
+    // 最古 1 件だけがウィンドウ外。60 分以内は 9 件 + 今回の挿入でちょうど上限 10 件。
+    seedAttempts(`ip:${IP}`, [61, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+
+    const result = await registerAction({ email: 'within-window@example.com', password: PASSWORD });
+
+    expect(result).toEqual({ ok: true, data: undefined });
+    expect(h.userCreate).toHaveBeenCalledTimes(1);
+    expect(h.sendVerificationEmail).toHaveBeenCalledTimes(1);
+    // DB へ渡す範囲条件を固定（1 件目 = IP バケット、2 件目 = メールボックス）。
+    expect(recordedWindowMinutes(0)).toBeGreaterThan(59.5);
+    expect(recordedWindowMinutes(0)).toBeLessThan(60.5);
+    expect(recordedWindowMinutes(1)).toBeGreaterThan(29.5);
+    expect(recordedWindowMinutes(1)).toBeLessThan(30.5);
+  });
+
+  it('同一アドレスへ 30 分以内に 4 通目（IP は別）: メールを送らず成功応答（メールボックス予算は再送と共有）', async () => {
+    setRequestHeaders({ 'x-forwarded-for': '198.51.100.24' });
+    // 同じ受信箱への送信済み 3 通（再送で消費しても登録の予算を潰す）。
+    seedAttempts('mail:fourmail@example.com', [1, 2, 3]);
+
+    const result = await registerAction({ email: 'FourMail@Example.com', password: PASSWORD });
+
+    expect(result).toEqual({ ok: true, data: undefined });
+    expect(insertedKeyHashes()).toContain(attemptKeyHash('mail:fourmail@example.com'));
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.verificationCreate).not.toHaveBeenCalled();
+    expect(h.sendVerificationEmail).not.toHaveBeenCalled();
+    expect(h.sendExistingAccountNotice).not.toHaveBeenCalled();
+  });
+
+  it('多段 x-forwarded-for は最左エントリを使う（中間プロキシの IP で数えない）', async () => {
+    setRequestHeaders({ 'x-forwarded-for': '203.0.113.7, 70.41.3.18' });
+
+    const result = await registerAction({ email: 'multihop@example.com', password: PASSWORD });
+
+    expect(result).toEqual({ ok: true, data: undefined });
+    expect(insertedKeyHashes()).toContain(attemptKeyHash(`ip:${IP}`));
+    expect(insertedKeyHashes()).not.toContain(attemptKeyHash('ip:70.41.3.18'));
+    expect(insertedKeyHashes()).not.toContain(attemptKeyHash(`ip:203.0.113.7, 70.41.3.18`));
+  });
+
+  it('x-forwarded-for 無く x-real-ip のみならその値を使い、どちらも無ければ unknown バケットで数える', async () => {
+    setRequestHeaders({ 'x-real-ip': '192.0.2.89' });
+    await registerAction({ email: 'realip@example.com', password: PASSWORD });
+    expect(insertedKeyHashes()).toContain(attemptKeyHash('ip:192.0.2.89'));
+
+    vi.clearAllMocks();
+    applyDefaultMockBehaviour();
+    state.users = [];
+    state.verifications = [];
+    state.attempts = [];
+    setRequestHeaders({});
+    await registerAction({ email: 'noheader@example.com', password: PASSWORD });
+    expect(insertedKeyHashes()).toContain(attemptKeyHash('ip:unknown'));
+  });
+
+  it('プロキシヘッダを付けないリクエストでも unknown バケットで上限に達する（ヘッダ欠落が回避にならない）', async () => {
+    setRequestHeaders({});
+    seedAttempts('ip:unknown', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+
+    const result = await registerAction({ email: 'noheader-limited@example.com', password: PASSWORD });
+
+    expect(result).toEqual({ ok: true, data: undefined });
+    expect(insertedKeyHashes()).toContain(attemptKeyHash('ip:unknown'));
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.sendVerificationEmail).not.toHaveBeenCalled();
+  });
+
+  it('キー導出はプレフィックス済みスコープのみ（生メール・生 IP と同じ HMAC は DB 引数に一切出ない）', async () => {
+    setRequestHeaders({ 'x-forwarded-for': IP });
+
+    await registerAction({ email: 'Raw-Leak@Example.COM', password: PASSWORD });
+
+    const keyHashes = insertedKeyHashes();
+    expect(keyHashes).toHaveLength(2);
+    const [ipKeyHash, mailKeyHash] = keyHashes;
+    expect(ipKeyHash).toBe(attemptKeyHash(`ip:${IP}`));
+    expect(ipKeyHash).not.toBe(attemptKeyHash(IP));
+    expect(mailKeyHash).toBe(attemptKeyHash('mail:raw-leak@example.com'));
+    expect(mailKeyHash).not.toBe(attemptKeyHash('raw-leak@example.com'));
+
+    const dbCallArgs = JSON.stringify([
+      ...h.userWhere.mock.calls,
+      ...h.userCreate.mock.calls,
+      ...h.userDelete.mock.calls,
+      ...h.verificationWhere.mock.calls,
+      ...h.verificationCreate.mock.calls,
+      ...h.authAttemptWhere.mock.calls,
+      ...h.authAttemptCreate.mock.calls,
+    ]);
+    expect(dbCallArgs).not.toContain('Raw-Leak@Example.COM');
+    expect(dbCallArgs).not.toContain(IP);
+
+    // 正規化メールは User.create へ正当に渡る（User 行の本体）。絞って数える側の
+    // AuthAttempt に生値（メール・IP）が 1 文字も混ざっていないことを見る。
+    const attemptArgs = JSON.stringify([
+      ...h.authAttemptWhere.mock.calls,
+      ...h.authAttemptCreate.mock.calls,
+    ]);
+    expect(attemptArgs).not.toContain('raw-leak@example.com');
+    expect(attemptArgs).not.toContain(IP);
+  });
+
+  it('バリデーション失敗はバジェットを消費しない（AuthAttempt にも User にも触れない）', async () => {
+    const result = await registerAction({ email: 'not-an-email', password: PASSWORD });
+
+    expect(result.ok).toBe(false);
+    expect(h.authAttemptCreate).not.toHaveBeenCalled();
+    expect(h.authAttemptWhere).not.toHaveBeenCalled();
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.sendVerificationEmail).not.toHaveBeenCalled();
+  });
+
+  it('AUTH_SECRET 未設定: 設定障害をレート制限に化けさせず、DB もメールも触らない', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.stubEnv('AUTH_SECRET', '');
+    setRequestHeaders({ 'x-forwarded-for': IP });
+
+    const result = await registerAction({ email: 'nosecret-register@example.com', password: PASSWORD });
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).toBe(UNEXPECTED_ERROR_MESSAGE);
+    expect(result.error.message).not.toMatch(/AUTH_SECRET/);
+    expect(h.authAttemptCreate).not.toHaveBeenCalled();
+    expect(h.userCreate).not.toHaveBeenCalled();
+    expect(h.sendVerificationEmail).not.toHaveBeenCalled();
+    expect(errorSpy).toHaveBeenCalledTimes(1);
+    errorSpy.mockRestore();
+  });
+
+  it('通常登録とレート制限超過登録で返す ActionResult が完全一致する', async () => {
+    // 経路 1: 通常登録（新規作成＋送信）。
+    setRequestHeaders({ 'x-forwarded-for': '203.0.113.60' });
+    const succeeded = await registerAction({
+      email: 'rl-iso-ok@example.com',
+      password: PASSWORD,
+    });
+
+    // 経路 2: 同一 IP バケットが上限を越えている。
+    vi.clearAllMocks();
+    applyDefaultMockBehaviour();
+    state.users = [];
+    state.verifications = [];
+    state.attempts = [];
+    setRequestHeaders({ 'x-forwarded-for': '203.0.113.60' });
+    seedAttempts('ip:203.0.113.60', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    const limited = await registerAction({
+      email: 'rl-iso-limited@example.com',
+      password: PASSWORD,
+    });
+
+    expect(succeeded).toEqual({ ok: true, data: undefined });
+    expect(limited).toEqual(succeeded);
   });
 });
 
