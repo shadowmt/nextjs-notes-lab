@@ -1,0 +1,401 @@
+[
+  {
+    "id": "table.AuthAttempt",
+    "label": "Create table \"AuthAttempt\"",
+    "summary": "Creates table \"AuthAttempt\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "AuthAttempt"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"AuthAttempt\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"AuthAttempt\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"AuthAttempt\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"AuthAttempt\"",
+        "sql": "CREATE TABLE \"public\".\"AuthAttempt\" (\n  \"createdAt\" timestamptz(3) DEFAULT (now()) NOT NULL,\n  \"id\" SERIAL NOT NULL,\n  \"keyHash\" text NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"AuthAttempt\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"AuthAttempt\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"AuthAttempt\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "table.EmailVerification",
+    "label": "Create table \"EmailVerification\"",
+    "summary": "Creates table \"EmailVerification\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "table",
+        "name": "EmailVerification"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure table \"EmailVerification\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"EmailVerification\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "table \"EmailVerification\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create table \"EmailVerification\"",
+        "sql": "CREATE TABLE \"public\".\"EmailVerification\" (\n  \"authorId\" int4 NOT NULL,\n  \"consumedAt\" timestamptz(3),\n  \"createdAt\" timestamptz(3) DEFAULT (now()) NOT NULL,\n  \"expiresAt\" timestamptz(3) NOT NULL,\n  \"id\" SERIAL NOT NULL,\n  \"tokenHash\" text NOT NULL,\n  PRIMARY KEY (\"id\")\n)",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify table \"EmailVerification\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3))) AS \"result\"",
+        "params": [
+          "\"public\".\"EmailVerification\"",
+          "r",
+          "p"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "table \"EmailVerification\""
+        }
+      }
+    ]
+  },
+  {
+    "id": "column.public.User.emailVerifiedAt",
+    "label": "Add column \"emailVerifiedAt\" to \"User\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "column",
+        "name": "emailVerifiedAt",
+        "table": "User"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure column \"emailVerifiedAt\" is missing",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"information_schema\".\"columns\" WHERE (\"table_schema\" = $1 AND \"table_name\" = $2 AND \"column_name\" = $3)) AS \"result\"",
+        "params": [
+          "public",
+          "User",
+          "emailVerifiedAt"
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "column \"emailVerifiedAt\" on \"User\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add column \"emailVerifiedAt\"",
+        "sql": "ALTER TABLE \"public\".\"User\" ADD COLUMN \"emailVerifiedAt\" timestamptz(3)"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify column \"emailVerifiedAt\" exists",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"information_schema\".\"columns\" WHERE (\"table_schema\" = $1 AND \"table_name\" = $2 AND \"column_name\" = $3)) AS \"result\"",
+        "params": [
+          "public",
+          "User",
+          "emailVerifiedAt"
+        ],
+        "expectation": {
+          "expects": "present",
+          "object": "column \"emailVerifiedAt\" on \"User\""
+        }
+      },
+      {
+        "description": "verify column \"emailVerifiedAt\" has type \"timestamp(3) with time zone\"",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_attribute\" AS \"a\" INNER JOIN \"pg_class\" AS \"c\" ON \"c\".\"oid\" = \"a\".\"attrelid\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"relnamespace\" WHERE (\"n\".\"nspname\" = $1 AND \"c\".\"relname\" = $2 AND \"a\".\"attname\" = $3 AND (format_type(\"a\".\"atttypid\", \"a\".\"atttypmod\")) = $4 AND NOT (\"a\".\"attisdropped\"))) AS \"result\"",
+        "params": [
+          "public",
+          "User",
+          "emailVerifiedAt",
+          "timestamp(3) with time zone"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "data_migration.backfill-user-email-verified-at",
+    "label": "Data transform: backfill-user-email-verified-at",
+    "operationClass": "data",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "column",
+        "name": "emailVerifiedAt",
+        "table": "User"
+      }
+    },
+    "precheck": [
+      {
+        "description": "Check backfill-user-email-verified-at has work to do",
+        "sql": "SELECT EXISTS (SELECT \"id\" AS \"id\" FROM \"public\".\"User\" WHERE \"User\".\"emailVerifiedAt\" IS NULL LIMIT 1) AS ok",
+        "params": []
+      }
+    ],
+    "execute": [
+      {
+        "description": "Run backfill-user-email-verified-at",
+        "sql": "UPDATE \"public\".\"User\" SET \"emailVerifiedAt\" = $1, \"updatedAt\" = $2 WHERE \"User\".\"emailVerifiedAt\" IS NULL",
+        "params": [
+          "2026-12-14T11:42:44.843Z",
+          "2026-12-14T11:42:44.844Z"
+        ]
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "Verify backfill-user-email-verified-at resolved all violations",
+        "sql": "SELECT NOT EXISTS (SELECT \"id\" AS \"id\" FROM \"public\".\"User\" WHERE \"User\".\"emailVerifiedAt\" IS NULL LIMIT 1) AS ok",
+        "params": [],
+        "meta": {
+          "requiredColumn": {
+            "table": "User",
+            "column": "emailVerifiedAt",
+            "reason": "backfillMissedRows"
+          }
+        }
+      }
+    ]
+  },
+  {
+    "id": "unique.EmailVerification.EmailVerification_tokenHash_key",
+    "label": "Add unique constraint on \"EmailVerification\" (tokenHash)",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "unique",
+        "name": "EmailVerification_tokenHash_key",
+        "table": "EmailVerification"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure constraint \"EmailVerification_tokenHash_key\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "EmailVerification_tokenHash_key",
+          "public",
+          "\"public\".\"EmailVerification\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "constraint \"EmailVerification_tokenHash_key\" on \"EmailVerification\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add unique constraint \"EmailVerification_tokenHash_key\"",
+        "sql": "ALTER TABLE \"public\".\"EmailVerification\" ADD CONSTRAINT \"EmailVerification_tokenHash_key\" UNIQUE (\"tokenHash\")"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify unique constraint \"EmailVerification_tokenHash_key\" exists on (tokenHash)",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb)) AS \"result\"",
+        "params": [
+          "EmailVerification_tokenHash_key",
+          "public",
+          "\"public\".\"EmailVerification\"",
+          "u",
+          "[\"tokenHash\"]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.AuthAttempt.AuthAttempt_keyHash_createdAt_idx_f15b12ec",
+    "label": "Create index \"AuthAttempt_keyHash_createdAt_idx_f15b12ec\" on \"AuthAttempt\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "AuthAttempt_keyHash_createdAt_idx_f15b12ec",
+        "table": "AuthAttempt"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"AuthAttempt_keyHash_createdAt_idx_f15b12ec\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"AuthAttempt_keyHash_createdAt_idx_f15b12ec\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"AuthAttempt_keyHash_createdAt_idx_f15b12ec\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"AuthAttempt_keyHash_createdAt_idx_f15b12ec\"",
+        "sql": "CREATE INDEX \"AuthAttempt_keyHash_createdAt_idx_f15b12ec\" ON \"public\".\"AuthAttempt\" (\"keyHash\", \"createdAt\")",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"AuthAttempt_keyHash_createdAt_idx_f15b12ec\" exists on \"AuthAttempt\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND (\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND \"i\".\"indpred\" IS NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"AuthAttempt_keyHash_createdAt_idx_f15b12ec\"",
+          "i",
+          "I",
+          "\"public\".\"AuthAttempt\"",
+          "btree",
+          "[\"keyHash\",\"createdAt\"]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "index.EmailVerification.EmailVerification_authorId_idx_e47547ed",
+    "label": "Create index \"EmailVerification_authorId_idx_e47547ed\" on \"EmailVerification\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "index",
+        "name": "EmailVerification_authorId_idx_e47547ed",
+        "table": "EmailVerification"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure index \"EmailVerification_authorId_idx_e47547ed\" does not exist",
+        "sql": "SELECT (to_regclass($1)) IS NULL AS \"result\"",
+        "params": [
+          "\"public\".\"EmailVerification_authorId_idx_e47547ed\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "index \"EmailVerification_authorId_idx_e47547ed\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "create index \"EmailVerification_authorId_idx_e47547ed\"",
+        "sql": "CREATE INDEX \"EmailVerification_authorId_idx_e47547ed\" ON \"public\".\"EmailVerification\" (\"authorId\")",
+        "params": []
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify index \"EmailVerification_authorId_idx_e47547ed\" exists on \"EmailVerification\" with the planned definition",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_class\" AS \"c\" INNER JOIN \"pg_index\" AS \"i\" ON \"i\".\"indexrelid\" = \"c\".\"oid\" INNER JOIN \"pg_am\" AS \"m\" ON \"m\".\"oid\" = \"c\".\"relam\" WHERE (\"c\".\"oid\" = to_regclass($1) AND (\"c\".\"relkind\" = $2 OR \"c\".\"relkind\" = $3) AND \"i\".\"indrelid\" = to_regclass($4) AND NOT (\"i\".\"indisunique\") AND \"m\".\"amname\" = $5 AND (\"i\".\"indexprs\" IS NULL AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"i\".\"indkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"i\".\"indrelid\" AND key_attribute.attnum = key_column.attnum) = ($6)::jsonb) AND \"i\".\"indpred\" IS NULL)) AS \"result\"",
+        "params": [
+          "\"public\".\"EmailVerification_authorId_idx_e47547ed\"",
+          "i",
+          "I",
+          "\"public\".\"EmailVerification\"",
+          "btree",
+          "[\"authorId\"]"
+        ]
+      }
+    ]
+  },
+  {
+    "id": "foreignKey.EmailVerification.EmailVerification_authorId_fkey",
+    "label": "Add foreign key \"EmailVerification_authorId_fkey\" on \"EmailVerification\"",
+    "operationClass": "additive",
+    "target": {
+      "id": "postgres",
+      "details": {
+        "schema": "public",
+        "objectType": "foreignKey",
+        "name": "EmailVerification_authorId_fkey",
+        "table": "EmailVerification"
+      }
+    },
+    "precheck": [
+      {
+        "description": "ensure FK \"EmailVerification_authorId_fkey\" does not exist",
+        "sql": "SELECT NOT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3))) AS \"result\"",
+        "params": [
+          "EmailVerification_authorId_fkey",
+          "public",
+          "\"public\".\"EmailVerification\""
+        ],
+        "expectation": {
+          "expects": "absent",
+          "object": "FK \"EmailVerification_authorId_fkey\" on \"EmailVerification\""
+        }
+      }
+    ],
+    "execute": [
+      {
+        "description": "add FK \"EmailVerification_authorId_fkey\"",
+        "sql": "ALTER TABLE \"public\".\"EmailVerification\"\nADD CONSTRAINT \"EmailVerification_authorId_fkey\"\nFOREIGN KEY (\"authorId\")\nREFERENCES \"public\".\"User\" (\"id\")\nON DELETE CASCADE"
+      }
+    ],
+    "postcheck": [
+      {
+        "description": "verify FK \"EmailVerification_authorId_fkey\" exists with the planned columns, referenced table and actions",
+        "sql": "SELECT EXISTS (SELECT 1 AS \"one\" FROM \"pg_constraint\" AS \"c\" INNER JOIN \"pg_namespace\" AS \"n\" ON \"n\".\"oid\" = \"c\".\"connamespace\" WHERE (\"c\".\"conname\" = $1 AND \"n\".\"nspname\" = $2 AND \"c\".\"conrelid\" = to_regclass($3) AND \"c\".\"contype\" = $4 AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"conkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"conrelid\" AND key_attribute.attnum = key_column.attnum) = ($5)::jsonb AND \"c\".\"confrelid\" = to_regclass($6) AND (SELECT coalesce(jsonb_agg(key_attribute.attname ORDER BY key_column.position), '[]'::jsonb) FROM unnest(\"c\".\"confkey\"::int2[]) WITH ORDINALITY AS key_column(attnum, position) JOIN pg_attribute key_attribute ON key_attribute.attrelid = \"c\".\"confrelid\" AND key_attribute.attnum = key_column.attnum) = ($7)::jsonb AND \"c\".\"confdeltype\" = $8 AND \"c\".\"confupdtype\" = $9)) AS \"result\"",
+        "params": [
+          "EmailVerification_authorId_fkey",
+          "public",
+          "\"public\".\"EmailVerification\"",
+          "f",
+          "[\"authorId\"]",
+          "\"public\".\"User\"",
+          "[\"id\"]",
+          "c",
+          "a"
+        ]
+      }
+    ]
+  }
+]

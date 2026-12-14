@@ -27,12 +27,37 @@ model Tag {
 }
 
 model User {
-  id           Int      @id @default(autoincrement())
-  email        String   @unique
-  passwordHash String
-  name         String?
-  notes        Note[]
-  tags         Tag[]
-  createdAt    DateTime @default(now()) @onCreate(now())
-  updatedAt    temporal.UpdatedAt
+  id              Int      @id @default(autoincrement())
+  email           String   @unique
+  passwordHash    String
+  name            String?
+  emailVerifiedAt DateTime?
+  notes           Note[]
+  tags            Tag[]
+  verifications   EmailVerification[]
+  createdAt       DateTime @default(now()) @onCreate(now())
+  updatedAt       temporal.UpdatedAt
+}
+
+// メール確認トークン。平文トークンは持たず、ダイジェストのみ保存する。
+model EmailVerification {
+  id         Int       @id @default(autoincrement())
+  author     User      @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  authorId   Int
+  tokenHash  String    @unique
+  expiresAt  DateTime
+  consumedAt DateTime?
+  createdAt  DateTime  @default(now()) @onCreate(now())
+
+  @@index([authorId])
+}
+
+// 認証まわりの試行回数（レート制限用）。登録試行は User 行より先に発生しうるため、
+// authorId のような外部キーは付けない（付けた瞬間に「まだ存在しない User」の経路が壊れる）。
+model AuthAttempt {
+  id        Int      @id @default(autoincrement())
+  keyHash   String
+  createdAt DateTime @default(now()) @onCreate(now())
+
+  @@index([keyHash, createdAt])
 }
