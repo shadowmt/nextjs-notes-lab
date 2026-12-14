@@ -69,8 +69,10 @@ export async function deleteSession(): Promise<void> {
 }
 
 /**
- * セッション Cookie を検証して SessionUser を返す。未認証（Cookie 未設定・署名検証失敗・
- * payload 不正）は例外やリダイレクトではなく null を返す。
+ * セッション Cookie を検証して SessionUser を返す。Cookie 未設定・署名検証失敗・payload 不正・
+ * User 行不在は例外やリダイレクトではなく null を返す。ただし User 行の実在確認は DB アクセスなので、
+ * User 行照会の DB 障害（切断等）は例外として送出する（DB 障害を認証失敗に偽装しないため）。よって
+ * 呼び出し側は try の中で呼ぶこと。
  * React.cache はこの関数のみに掛ける。これで getSession() と verifySession() が
  * 同一リクエスト内の 1 回の JWT 検証を共有する。
  */
@@ -124,8 +126,10 @@ const getSessionUncached = cache(async (): Promise<SessionUser | null> => {
 });
 
 /**
- * セッションユーザーを返す。未認証でも null を返すだけでリダイレクトしない。
- * Server Actions はこれを使い、例外ではなく ActionResult の失敗を返す。
+ * セッションユーザーを返す。署名検証の失敗・payload 不正・User 行不在は null を返すだけで
+ * リダイレクトしない。一方、User 行照会の DB 障害は例外として送出する（DB 障害を認証失敗に
+ * 偽装しないため）。Server Actions はこれを使い未認証は ActionResult の失敗を返すが、
+ * DB 障害の例外も ActionResult に載せたい場合は try の中で呼ぶこと。
  */
 export async function getSession(): Promise<SessionUser | null> {
   return getSessionUncached();

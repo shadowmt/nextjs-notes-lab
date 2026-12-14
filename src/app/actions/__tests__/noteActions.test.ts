@@ -612,3 +612,113 @@ describe('予期しない DB エラーは汎用メッセージのみを返し、
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
+
+// getSession() は署名検証の失敗や payload 不正では null を返すだけだが、検証済み Token の
+// User 行を実照会する（src/lib/session.ts, 40936b7）。よって User 行照会の DB 障害では
+// getSession() が例外を投げる。アクション側が getSession() を try の外で呼んでいると、
+// その例外が ActionResult 契約を迂回して Server Action の例外としてクライアントへ飛ぶ。
+// さらに DB 障害を「認証が必要です」に偽装してはいけない（ユーザーが障害に気づけず、
+// 再ログインを繰り返すだけになる）。修正前は例外が飛ぶので本テストは Red になる。
+describe('getSession が reject（User 行照会の DB 障害）したときは ActionResult の失敗とし、認証失敗に偽装しない', () => {
+  // 他人の DB 障害を認証失敗と混同していないことを検査するための基準文言（noteActions.ts と同一）。
+  const AUTH_REQUIRED_MESSAGE = '認証が必要です';
+  const DB_FAILURE = 'connection terminated unexpectedly';
+
+  beforeEach(() => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    // User 行照会が DB 障害で reject する状況を getSession のモックで再現する。
+    h.getSession.mockRejectedValue(new Error(DB_FAILURE));
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('createNoteAction: 例外を投げず汎用メッセージを返し、認証失敗に偽装せず Note を発行しない', async () => {
+    const pending = createNoteAction({ title: 't', tagName: 'tagZ' });
+
+    // 現状（getSession が try の外）はここで例外が外へ伝播し Red になる。
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      error: { message: UNEXPECTED_ERROR_MESSAGE },
+    });
+
+    const result = await pending;
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).not.toBe(AUTH_REQUIRED_MESSAGE);
+    expect(result.error.message).not.toContain('connection terminated');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('updateNoteAction: 例外を投げず汎用メッセージを返し、認証失敗に偽装せず Note を発行しない', async () => {
+    state.notes.push(newNoteRow({ id: 1 }));
+    const pending = updateNoteAction({ id: 1, title: 'x' });
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      error: { message: UNEXPECTED_ERROR_MESSAGE },
+    });
+
+    const result = await pending;
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).not.toBe(AUTH_REQUIRED_MESSAGE);
+    expect(result.error.message).not.toContain('connection terminated');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('togglePinNoteAction: 例外を投げず汎用メッセージを返し、認証失敗に偽装せず Note を発行しない', async () => {
+    state.notes.push(newNoteRow({ id: 1 }));
+    const pending = togglePinNoteAction(1);
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      error: { message: UNEXPECTED_ERROR_MESSAGE },
+    });
+
+    const result = await pending;
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).not.toBe(AUTH_REQUIRED_MESSAGE);
+    expect(result.error.message).not.toContain('connection terminated');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+
+  it('deleteNoteAction: 例外を投げず汎用メッセージを返し、認証失敗に偽装せず Note を発行しない', async () => {
+    state.notes.push(newNoteRow({ id: 1 }));
+    const pending = deleteNoteAction(1);
+
+    await expect(pending).resolves.toEqual({
+      ok: false,
+      error: { message: UNEXPECTED_ERROR_MESSAGE },
+    });
+
+    const result = await pending;
+    if (result.ok) {
+      throw new Error('expected failure result');
+    }
+    expect(result.error.message).not.toBe(AUTH_REQUIRED_MESSAGE);
+    expect(result.error.message).not.toContain('connection terminated');
+    expect(h.noteCreate).not.toHaveBeenCalled();
+    expect(h.noteWhere).not.toHaveBeenCalled();
+    expect(h.tagWhere).not.toHaveBeenCalled();
+    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});

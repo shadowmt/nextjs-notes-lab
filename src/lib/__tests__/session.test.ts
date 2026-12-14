@@ -2,12 +2,10 @@ import { SignJWT } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { SESSION_COOKIE_NAME } from '../session';
+// 生成物 contract.d.ts のモデル型から導出する（実行時 import は発生しない）。
+import type { Models } from '../../prisma/contract.d.js';
 
-interface UserRow {
-  id: number;
-  email: string;
-  createdAt: Date;
-}
+type UserRow = Pick<Models.public_User, 'id' | 'email' | 'createdAt'>;
 
 const USER_ID = 9;
 const USER_EMAIL = 'tester@example.com';
