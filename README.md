@@ -123,6 +123,40 @@ npm run dev
 
 ログイン後も `/` が表示される場合は `AUTH_SECRET` が設定されているか確認してください（未設定だとセッションの署名・検証ができません）。
 
+### 4. 登録・再送のレート制限
+
+登録と確認メール再送には、メール送信回数へ `AuthAttempt` テーブルで上限を掛けている（テーブル追加・マイグレーションなし）。予算は 2 ドメインで、超過すると**成功時と同一の応答を返し、ユーザー作成・トークン生成・メール送信を一切行わない**。判定は「窓内の行数 <= 上限」なので、**11 件目・4 件目から黙る**（失敗は返さない）挙動になる。
+
+* **IP バケット:** 60 分に 10 件（`REGISTER_IP_WINDOW_MINUTES` / `REGISTER_IP_MAX_ATTEMPTS`）
+* **メールボックス:** 30 分に 3 通（`RESEND_WINDOW_MINUTES` / `RESEND_MAX_ATTEMPTS`）。**登録と再送で共有**する（同一イベント「その受信箱に 1 通入れる」への予算なので、別建ては IP 側だけ）
+
+カウンタのキーは `AUTH_SECRET` を鍵にした HMAC-SHA256 ダイジェストで、`ip:<バケット>` と `mail:<正規化メール>` のドメイン接頭辞を付けて単位を分離している（IP とアドレスのカウンタが同じ行に衝突しない）。IP もメールも平文は DB にもログにも残らない。
+
+**IP は信頼できるリバースプロキシが前提:** バケットは `x-forwarded-for` の最左エントリ → `x-real-ip` → `unknown` の順に解決する（`src/lib/clientIp.ts`）。Next.js はクライアントが送ってきた `x-forwarded-for` を上書きしない（`LEARNING.md` 8 章）ため、このヘッダーはクライアントが自由に選べる。前面の信頼できるプロキシが `X-Forwarded-For` を**追記ではなく上書き**している構成で初めて IP が単位として機能し、それ以外（`npm run dev` へ直接叩く、ネイティブアプリ、curl）では大量申請の減衰にすぎない。ヘッダーがまったく無いリクエストを `unknown` バケットへ倒すのは fail closed（「数えられない＝無制限」を作らない）ためだが、実際には Next.js 自身が `x-forwarded-for` を socket のピアアドレスで補完するので（`LEARNING.md` 8 章）`unknown` に到達する機会はほぼない。実測でもヘッダー無しのリクエストはピアアドレス由来の同一バケットに集約され、ヘッダーを付けないことが回避になっていなかった（下記の実測値 3 項目目）。
+
+ブラウザを使わず Server Action を直接叩いて再現できる（`npm run dev` と mailpit が起動していること）。
+
+```bash
+# registerAction を直接呼ぶ。-H 'x-forwarded-for' を変えると IP バケットが切り替わる
+curl -s -X POST 'http://localhost:3000/login' \
+  -H 'Next-Action: 40b9816d7be0cd91aaa54be8aac81baf03e9dcafbd' \
+  -H 'Accept: text/x-component' \
+  -H 'Content-Type: text/plain;charset=UTF-8' \
+  -H "Next-Router-State-Tree: <DevTools で実リクエストから複写した値>" \
+  -H 'x-forwarded-for: 198.51.100.11' \
+  --data-raw '[{"email":"rate-01@example.com","password":"password123","name":"rate-01"}]'
+
+# mailpit の着信数（Web 受信箱は http://localhost:8025）
+curl -s 'http://127.0.0.1:8025/api/v1/messages?limit=500'
+```
+
+`Next-Action` は `registerAction` の ID、`Next-Router-State-Tree` はブラウザの実リクエストから複写する（自作すると通らない）。ボディは引数オブジェクトの JSON 配列で、multipart でも `$ACTION_ID_` のコントロールパートでもなく `--data-raw` ＋ `text/plain` で送る（書式の詳細は `LEARNING.md` 8 章）。実測値:
+
+* 同一 `x-forwarded-for: 198.51.100.11` で 12 の新規アドレス → mailpit の着信は 10 通、11・12 件目は配信ゼロ。DB でも当該 2 アドレスに `User` 行が無く、当該バケットの `ip:` カウンタ行は 12（ブロック後も insert は継続する）
+* 同一アドレスを 4 通りの `x-forwarded-for` から → 着信 3 通、4 件目はゼロ、`User` 行も 1 件のみ
+* プロキシヘッダー無しを 11 リクエスト（1 件が既に窓を消費済みの状態から）→ 9 通着、残り 2 件はブロック。ヘッダー欠落は回避路にならない
+* 成功も制限も合わせて 24 のレスポンスボディの md5 が単一 `8c451c30…`（中身は `1:{"ok":true,"data":"$undefined"}`）。`AuthAttempt.keyHash` はすべて 64 桁 16 進のダイジェストで、IP リテラルや `@` を含む行は無い
+
 ## 品質チェック
 
 ```bash

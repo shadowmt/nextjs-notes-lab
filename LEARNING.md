@@ -209,3 +209,27 @@ dev サーバーターミナルに Next がブラウザのコンソールエラ�
 - **Server Action の catch は生エラーをクライアントへ返さない**: `catch` 内で `error instanceof Error ? error.message : String(error)` をそのまま `ActionResult.error.message` に載せていたため、DB 切断時や制約違反時に Prisma / PostgreSQL の例外メッセージ（スキーマ名 `public.Note`、制約名 `Note_authorId_fkey`、エラーコード `P2021`、接続文字列の手がかり）がブラウザまで届いていた。`src/lib/actionError.ts` を新設し、`console.error('[server-action] 予期しないエラー:', error)` で生情報をサーバーログにだけ残して、クライアントへは固定文言 `UNEXPECTED_ERROR_MESSAGE` を返す形へ統一した。バリデーション・認証失敗といった「ユーザーが対処できる失敗」の個別文言（Zod メッセージ、`NOTE_NOT_FOUND_MESSAGE`、`AUTH_REQUIRED_MESSAGE`、`GENERIC_LOGIN_ERROR`）は従来どおり維持し、予期しない障害と混ぜない。（出典: `src/lib/actionError.ts:8-14` / `src/app/actions/noteActions.ts:98-99,129-130,155-156,178-179` / `src/app/actions/authActions.ts:88-89,131-132`）
 - **login の DB 障害を認証失敗の文言に偽装しない**: ログイン失敗の汎用文言（「メールアドレスまたはパスワードが正しくありません」）はアカウント列挙防止用の意図を持つため、そこに DB 障害を混ぜるとユーザーはパスワードを何度も打ち直すことになり、障害に気づけない。DB 障害は `UNEXPECTED_ERROR_MESSAGE`、認証失敗は従来文言、とテストで両者を区別して固定した。（出典: `src/app/actions/authActions.ts:131-132` / `src/app/actions/__tests__/authActions.test.ts:293-316`）
 - **漏洩検査は `toContain` ではなく固定文言との完全一致＋mutation で空洞化を防ぐ**: 漏れてはいけない語を `not.toContain` で並べるだけだと、内部情報の新種の取りこぼしに気づけない。テストは `toBe(UNEXPECTED_ERROR_MESSAGE)` で完全一致させ、加えて `toHaveBeenCalledWith(expect.any(String), injected)` で生 Error がサーバーログへ渡っていることを固定した。さらに `unexpectedErrorMessage` を一時的に従来の漏洩実装へ戻したところ新テスト 6 件がすべて Red（`Received: "Timed out acquiring a connection from postgresql://…"`）になり、復元後は 38 件 green。この一時 mutation が、検査が本当に挙動を固定していることの proof になる。（出典: `src/app/actions/__tests__/noteActions.test.ts:524-614` / `src/app/actions/__tests__/authActions.test.ts:260-317`）
+
+---
+
+## 8. Next.js 16 で罠になった点（IP 単位レート制限を実機検証して判明）
+
+登録レート制限の実機検証をブラウザ経由でなく curl で叩いて行う過程で、Next.js 16 で 3 点つまずいた。以下は**観測**（実リクエスト・実レスポンスで確認したこと）と**ソース**（`node_modules/next/dist` を読んで確認したこと）を分けて書く。
+
+### 8.1 Server Action のリクエストに `RSC` ヘッダーは無い（ボディも multipart ではない）
+
+* **観測:** `POST /login` のヘッダーは `Accept: text/x-component` / `Next-Action: 40b9816d7be0cd91aaa54be8aac81baf03e9dcafbd` / `Next-Router-State-Tree: <URL エンコードされたツリー>` の 3 つ（dev では `x-nextjs-request-id` と `x-nextjs-html-request-id` が加わる）。通説にある `RSC: 1` は**付かない**。
+* **ソース:** `node_modules/next/dist/client/components/router-reducer/reducers/server-action-reducer.js`（54 行付近）が設定するヘッダーは上記のとおりで、`RSC` は含まれない。
+* **ボディ:** RSC の `encodeReply(args)`。引数がすべて JSON シリアライザブルなら、multipart でも `$ACTION_ID_` のコントロールパートでもなく、**ただの JSON 配列に退化する**。**観測:** `Content-Type: text/plain;charset=UTF-8` で `[{"email":"...","password":"...","name":"..."}]` を送ると、そのまま同じ引数が Action に届く。
+* **はまった地点:** 最初に `curl -F`（multipart）で送った。HTTP 500、flight ボディは `1:E{"message":"Connection closed."}`。直した方法はヘッダーを足すことではなく、`--data-raw` に `text/plain` として送る形へ変えることだった。`Next-Router-State-Tree` は自作の値では通らず、ブラウザの実リクエストから複写する。
+
+### 8.2 Next.js 自身が `x-forwarded-for` を socket のピアアドレスで補完する（上書きはしない）
+
+* **ソース:** `node_modules/next/dist/server/base-server.js:620` の `req.headers['x-forwarded-for'] ??= originalRequest?.socket?.remoteAddress`。つまり**クライアントが送らなかったときだけ** socket のピアアドレスで埋め、送られた値には触らない。
+* **観測:** プロキシヘッダーを一切付けない curl のリクエストは、`src/lib/clientIp.ts` の `unknown` バケットではなく `ip:::1`（ループバック）へ分類された。
+* **帰結:** (1) `unknown` へのフォールバックは通常の HTTP リクエストでは実質到達しない（`??=` が先に値を入れるため）。(2) クライアントが送った `x-forwarded-for` は**上書きされない**ので、curl（ネイティブアプリやボットと同じ経路）は自分の IP バケットを自分で選べる。IP 単位のレート制限がセキュリティ境界ではなく大量申請の減衰にすぎない根拠がこの 1 行にある。単位として成立させるには、前面に信頼できるリバースプロキシを置き、`X-Forwarded-For` を**追記でなく上書き**させるしかない。
+
+### 8.3 action id は Action の実装を変えても変わらない
+
+* **観測:** `registerAction` の本体を編集した後も id は `40b9816d…` のまま変わらなかった。id はモジュールと export の識別子から導出されるもので、実装内容のハッシュではない。
+* **帰結:** 「`Next-Action` の値が同じなら実装が変わっていない」は誤り。デプロイの前後で id が一致していても挙動は変わっている可能性がある。経路の確認は id ではなく、応答と副作用（mailpit の着信数など）で行う。
