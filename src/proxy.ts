@@ -12,7 +12,14 @@ export function proxy(request: NextRequest) {
   // （302 を返すと ActionResult がクライアントへ届かず UI が無反応になる）。
   const isServerAction = request.headers.has('next-action');
   // リダイレクト先は '/login' 固定。遷移元 URL をパラメータに渡さない（オープンリダイレクトを防ぐ）。
-  if (!isServerAction && pathname !== '/login' && !request.cookies.has(SESSION_COOKIE_NAME)) {
+  // '/verify-email' も未認証で開く（メールのリンクを踏んだ時点ではセッションが無い）。
+  // 確認自体は Action（next-action ヘッダー付き）なので上記の Server Action 除外でも守られる。
+  if (
+    !isServerAction &&
+    pathname !== '/login' &&
+    pathname !== '/verify-email' &&
+    !request.cookies.has(SESSION_COOKIE_NAME)
+  ) {
     return NextResponse.redirect(new URL('/login', request.url));
   }
 
