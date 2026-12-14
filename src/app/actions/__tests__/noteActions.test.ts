@@ -5,6 +5,14 @@ import { UNEXPECTED_ERROR_MESSAGE } from '../../../lib/actionError';
 interface TagRow {
   id: number;
   name: string;
+  authorId: number;
+}
+
+/** Tag.upsert の呼び出し形（conflictOn が ON CONFLICT の対象ユニーク制約）。 */
+interface TagUpsertCall {
+  create: { name: string; authorId: number };
+  update: Record<string, unknown>;
+  conflictOn: { authorId: number; name: string };
 }
 
 interface NoteRow {
@@ -41,6 +49,19 @@ interface NoteWhereCriteria {
   authorId: number;
 }
 
+interface TagWhereCriteria {
+  authorId: number;
+  name: string;
+}
+
+/**
+ * Tag.where / Tag.upsert の conflictOn を照合する関数。name だけでなく authorId も
+ * 突き合わせるため、実装が authorId を渡し忘れる（＝他人のタグ行を解決する）とヒットしない。
+ */
+function matchTag(criteria: TagWhereCriteria): (tag: TagRow) => boolean {
+  return (tag) => tag.authorId === criteria.authorId && tag.name === criteria.name;
+}
+
 /**
  * Note.where のモック条件。id だけでなく authorId も照合するため、
  * 実装が authorId を渡し忘れる（＝他人のノートを触る）とヒットしなくなる。
@@ -52,6 +73,7 @@ function matchOwned(criteria: NoteWhereCriteria): (note: NoteRow) => boolean {
 const h = vi.hoisted(() => ({
   noteCreate: vi.fn(),
   tagCreate: vi.fn(),
+  tagUpsert: vi.fn(),
   noteWhere: vi.fn(),
   tagWhere: vi.fn(),
   getSession: vi.fn(),
@@ -62,7 +84,7 @@ vi.mock('../../../lib/prisma', () => ({
     orm: {
       public: {
         Note: { create: h.noteCreate, where: h.noteWhere },
-        Tag: { create: h.tagCreate, where: h.tagWhere },
+        Tag: { create: h.tagCreate, upsert: h.tagUpsert, where: h.tagWhere },
       },
     },
   },
@@ -98,6 +120,13 @@ function newNoteRow(overrides: Partial<NoteRow> & Pick<NoteRow, 'id'>): NoteRow 
   };
 }
 
+function newTagRow(overrides: Partial<TagRow> & Pick<TagRow, 'id' | 'name'>): TagRow {
+  return {
+    authorId: SESSION_USER_ID,
+    ...overrides,
+  };
+}
+
 beforeEach(() => {
   vi.clearAllMocks();
   state.tags = [];
@@ -126,9 +155,24 @@ beforeEach(() => {
       return row;
     },
   );
-  h.tagCreate.mockImplementation(async (input: { name: string }) => {
+  h.tagCreate.mockImplementation(async (input: { name: string; authorId: number }) => {
+    // DB の複合ユニーク (authorId, name) を模倣。同一作者同名の競合作成は P2002 になる。
+    if (state.tags.some(matchTag(input))) {
+      throw new Error('Unique constraint failed on the fields: (`authorId`,`name`) [P2002]');
+    }
     clock += 1;
-    const tag: TagRow = { id: clock, name: input.name };
+    const tag: TagRow = { id: clock, name: input.name, authorId: input.authorId };
+    state.tags.push(tag);
+    return tag;
+  });
+  // ON CONFLICT (authorId, name) を模倣するため、conflictOn の authorId を照合する。
+  h.tagUpsert.mockImplementation(async (input: TagUpsertCall) => {
+    const existing = state.tags.find(matchTag(input.conflictOn));
+    if (existing !== undefined) {
+      return existing;
+    }
+    clock += 1;
+    const tag: TagRow = { id: clock, name: input.create.name, authorId: input.create.authorId };
     state.tags.push(tag);
     return tag;
   });
@@ -152,8 +196,8 @@ beforeEach(() => {
       state.notes.splice(index, 1);
     }),
   }));
-  h.tagWhere.mockImplementation((criteria: { name: string }) => ({
-    first: vi.fn(async () => state.tags.find((t) => t.name === criteria.name) ?? null),
+  h.tagWhere.mockImplementation((criteria: TagWhereCriteria) => ({
+    first: vi.fn(async () => state.tags.find(matchTag(criteria)) ?? null),
   }));
 });
 
@@ -194,14 +238,18 @@ describe('createNoteAction', () => {
     expect(result.data.content).toBe('本文です');
   });
 
-  it('既存のタグ名は再作成せず紐付ける', async () => {
-    state.tags.push({ id: 42, name: 'tagA' });
+  it('自分の既存タグ名は再作成せず、(authorId, name) で解決して紐付ける', async () => {
+    state.tags.push(newTagRow({ id: 42, name: 'tagA' }));
 
     const result = await createNoteAction({ title: 't', tagName: 'tagA' });
 
     expect(result.ok).toBe(true);
-    expect(h.tagWhere).toHaveBeenCalledWith({ name: 'tagA' });
-    expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(h.tagUpsert).toHaveBeenCalledWith({
+      create: { name: 'tagA', authorId: SESSION_USER_ID },
+      update: {},
+      conflictOn: { authorId: SESSION_USER_ID, name: 'tagA' },
+    });
+    expect(state.tags).toHaveLength(1);
     expect(h.noteCreate).toHaveBeenCalledWith({
       title: 't',
       content: null,
@@ -210,14 +258,18 @@ describe('createNoteAction', () => {
     });
   });
 
-  it('存在しないタグ名は作成してから紐付ける', async () => {
+  it('存在しないタグ名は自分のタグ行として作成してから紐付ける', async () => {
     const result = await createNoteAction({ title: 't', tagName: 'tagNew' });
 
     expect(result.ok).toBe(true);
-    expect(h.tagWhere).toHaveBeenCalledWith({ name: 'tagNew' });
-    expect(h.tagCreate).toHaveBeenCalledWith({ name: 'tagNew' });
+    expect(h.tagUpsert).toHaveBeenCalledWith({
+      create: { name: 'tagNew', authorId: SESSION_USER_ID },
+      update: {},
+      conflictOn: { authorId: SESSION_USER_ID, name: 'tagNew' },
+    });
     const createdTag = state.tags[0];
     expect(createdTag?.name).toBe('tagNew');
+    expect(createdTag?.authorId).toBe(SESSION_USER_ID);
     expect(h.noteCreate).toHaveBeenCalledWith({
       title: 't',
       content: null,
@@ -265,6 +317,7 @@ describe('createNoteAction', () => {
     expect(h.noteWhere).not.toHaveBeenCalled();
     expect(h.tagWhere).not.toHaveBeenCalled();
     expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(h.tagUpsert).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 });
@@ -287,7 +340,7 @@ describe('updateNoteAction', () => {
   });
 
   it('タグ未指定（空文字）の場合は既存のタグ紐付けを解除する', async () => {
-    state.tags.push({ id: 7, name: 'tagC' });
+    state.tags.push(newTagRow({ id: 7, name: 'tagC' }));
     state.notes.push(newNoteRow({ id: 2, title: 'a', content: null, tagId: 7 }));
 
     const result = await updateNoteAction({ id: 2, title: 'a', content: null, tagName: '' });
@@ -348,6 +401,7 @@ describe('updateNoteAction', () => {
     expect(h.noteWhere).not.toHaveBeenCalled();
     expect(h.tagWhere).not.toHaveBeenCalled();
     expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(h.tagUpsert).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
@@ -420,6 +474,7 @@ describe('togglePinNoteAction', () => {
     expect(h.noteWhere).not.toHaveBeenCalled();
     expect(h.tagWhere).not.toHaveBeenCalled();
     expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(h.tagUpsert).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
@@ -492,6 +547,7 @@ describe('deleteNoteAction', () => {
     expect(h.noteWhere).not.toHaveBeenCalled();
     expect(h.tagWhere).not.toHaveBeenCalled();
     expect(h.tagCreate).not.toHaveBeenCalled();
+    expect(h.tagUpsert).not.toHaveBeenCalled();
     expect(revalidatePath).not.toHaveBeenCalled();
   });
 
@@ -515,6 +571,72 @@ describe('deleteNoteAction', () => {
     expect(state.deleteCalls).toHaveLength(0);
     expect(state.notes.map((note) => note.id)).toContain(41);
     expect(revalidatePath).not.toHaveBeenCalled();
+  });
+});
+
+// Tag は所有者スコープ。他人が作ったタグ名は解決されず、自分の同名行が別行として作られる。
+describe('タグの所有者スコープ', () => {
+  const OTHER_TAG_ID = 500;
+
+  it('他人が同名タグを持っていても他人のタグ行は参照せず、自分の新行が作られる', async () => {
+    const otherTag = newTagRow({ id: OTHER_TAG_ID, name: 'tagA', authorId: OTHER_USER_ID });
+    state.tags.push(otherTag);
+
+    const result = await createNoteAction({ title: 't', tagName: 'tagA' });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error('expected ok result');
+    }
+    expect(result.data.tagId).not.toBe(OTHER_TAG_ID);
+    expect(state.tags.find((tag) => tag.id === result.data.tagId)).toEqual({
+      id: result.data.tagId,
+      name: 'tagA',
+      authorId: SESSION_USER_ID,
+    });
+    expect(otherTag.authorId).toBe(OTHER_USER_ID);
+  });
+
+  it('タグ解決の呼び出し条件は { authorId, name } であり、authorId は常にセッションユーザー', async () => {
+    state.tags.push(newTagRow({ id: OTHER_TAG_ID, name: 'tagA', authorId: OTHER_USER_ID }));
+
+    const result = await createNoteAction({ title: 'c', tagName: 'tagA' });
+
+    expect(result.ok).toBe(true);
+    expect(h.tagUpsert).toHaveBeenCalledWith({
+      create: { name: 'tagA', authorId: SESSION_USER_ID },
+      update: {},
+      conflictOn: { authorId: SESSION_USER_ID, name: 'tagA' },
+    });
+    expect(h.tagUpsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('同一作者同名の同時作成でも P2002 が表面化せず、自分の同一タグ行を共有する', async () => {
+    const results = await Promise.all([
+      createNoteAction({ title: 'a', tagName: 'tagRace' }),
+      createNoteAction({ title: 'b', tagName: 'tagRace' }),
+    ]);
+
+    const tagIds = results.map((result) => (result.ok ? result.data.tagId : null));
+    expect(tagIds[0]).not.toBeNull();
+    expect(tagIds[1]).toBe(tagIds[0]);
+    expect(state.tags.filter((tag) => tag.name === 'tagRace')).toHaveLength(1);
+    expect(h.tagUpsert).toHaveBeenCalledTimes(2);
+  });
+
+  it('updateNoteAction でも他人所有の同名タグ行は解決されず、自分の行へ付け替わる', async () => {
+    state.tags.push(newTagRow({ id: OTHER_TAG_ID, name: 'tagD', authorId: OTHER_USER_ID }));
+    state.notes.push(newNoteRow({ id: 60, tagId: null }));
+
+    const result = await updateNoteAction({ id: 60, title: 't', tagName: 'tagD' });
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      throw new Error('expected ok result');
+    }
+    expect(result.data.tagId).not.toBe(OTHER_TAG_ID);
+    expect(state.notes[0]?.tagId).toBe(result.data.tagId);
+    expect(state.tags.find((tag) => tag.id === result.data.tagId)?.authorId).toBe(SESSION_USER_ID);
   });
 });
 

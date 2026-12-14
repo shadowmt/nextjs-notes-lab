@@ -153,6 +153,13 @@
           },
           "Tag": {
             "fields": {
+              "authorId": {
+                "nullable": false,
+                "type": {
+                  "codecId": "pg/int4@1",
+                  "kind": "scalar"
+                }
+              },
               "id": {
                 "nullable": false,
                 "type": {
@@ -169,6 +176,22 @@
               }
             },
             "relations": {
+              "author": {
+                "cardinality": "N:1",
+                "nullable": false,
+                "on": {
+                  "localFields": [
+                    "authorId"
+                  ],
+                  "targetFields": [
+                    "id"
+                  ]
+                },
+                "to": {
+                  "model": "User",
+                  "namespace": "public"
+                }
+              },
               "notes": {
                 "cardinality": "1:N",
                 "on": {
@@ -187,6 +210,9 @@
             },
             "storage": {
               "fields": {
+                "authorId": {
+                  "column": "authorId"
+                },
                 "id": {
                   "column": "id"
                 },
@@ -262,6 +288,21 @@
                 },
                 "to": {
                   "model": "Note",
+                  "namespace": "public"
+                }
+              },
+              "tags": {
+                "cardinality": "1:N",
+                "on": {
+                  "localFields": [
+                    "id"
+                  ],
+                  "targetFields": [
+                    "authorId"
+                  ]
+                },
+                "to": {
+                  "model": "Tag",
                   "namespace": "public"
                 }
               }
@@ -428,6 +469,11 @@
             },
             "Tag": {
               "columns": {
+                "authorId": {
+                  "codecId": "pg/int4@1",
+                  "dataType": "pg/int4",
+                  "nullable": false
+                },
                 "id": {
                   "codecId": "pg/int4@1",
                   "dataType": "pg/int4",
@@ -443,8 +489,37 @@
                   "nullable": false
                 }
               },
-              "foreignKeys": [],
-              "indexes": [],
+              "foreignKeys": [
+                {
+                  "index": {
+                    "name": "Tag_authorId_idx_e47547ed"
+                  },
+                  "source": {
+                    "columns": [
+                      "authorId"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "Tag"
+                  },
+                  "target": {
+                    "columns": [
+                      "id"
+                    ],
+                    "namespaceId": "public",
+                    "tableName": "User"
+                  }
+                }
+              ],
+              "indexes": [
+                {
+                  "columns": [
+                    "authorId"
+                  ],
+                  "name": "Tag_authorId_idx_e47547ed",
+                  "prefix": "Tag_authorId_idx",
+                  "unique": false
+                }
+              ],
               "primaryKey": {
                 "columns": [
                   "id"
@@ -453,6 +528,7 @@
               "uniques": [
                 {
                   "columns": [
+                    "authorId",
                     "name"
                   ]
                 }
@@ -526,7 +602,7 @@
         "kind": "postgres-schema"
       }
     },
-    "storageHash": "c7df1df0b6f3d208584d8989a5b5f77c9b691ba460e00311084e4a765d520259"
+    "storageHash": "2659ff1af2c3a06426732afab649c1cc6dc82590e31687ceeef7952e36b49f4c"
   },
   "execution": {
     "executionHash": "13b8fbe885f4166387f546fe9178bfd766085127a4a2613e567c613d9f05f4df",

@@ -16,9 +16,14 @@ model Note {
 }
 
 model Tag {
-  id    Int    @id @default(autoincrement())
-  name  String @unique
-  notes Note[]
+  id       Int    @id @default(autoincrement())
+  name     String
+  author   User   @relation(fields: [authorId], references: [id])
+  authorId Int
+  notes    Note[]
+
+  @@unique([authorId, name])
+  @@index([authorId])
 }
 
 model User {
@@ -27,6 +32,7 @@ model User {
   passwordHash String
   name         String?
   notes        Note[]
+  tags         Tag[]
   createdAt    DateTime @default(now()) @onCreate(now())
   updatedAt    temporal.UpdatedAt
 }

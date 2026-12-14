@@ -18,7 +18,7 @@ import type {
 } from '@prisma/orm-postgres/contract-types';
 
 export type StorageHash =
-  StorageHashBase<'c7df1df0b6f3d208584d8989a5b5f77c9b691ba460e00311084e4a765d520259'>;
+  StorageHashBase<'2659ff1af2c3a06426732afab649c1cc6dc82590e31687ceeef7952e36b49f4c'>;
 export type ExecutionHash =
   ExecutionHashBase<'13b8fbe885f4166387f546fe9178bfd766085127a4a2613e567c613d9f05f4df'>;
 export type ProfileHash =
@@ -318,10 +318,12 @@ export namespace Models {
     readonly [RelationKeys]?: 'author' | 'tag';
   };
   export type public_Tag = {
+    authorId: FieldOutputTypes['public']['Tag']['authorId'];
     id: FieldOutputTypes['public']['Tag']['id'];
     name: FieldOutputTypes['public']['Tag']['name'];
+    author: public_User;
     notes: public_Note[];
-    readonly [RelationKeys]?: 'notes';
+    readonly [RelationKeys]?: 'author' | 'notes';
   };
   export type public_User = {
     createdAt: FieldOutputTypes['public']['User']['createdAt'];
@@ -331,7 +333,8 @@ export namespace Models {
     passwordHash: FieldOutputTypes['public']['User']['passwordHash'];
     updatedAt: FieldOutputTypes['public']['User']['updatedAt'];
     notes: public_Note[];
-    readonly [RelationKeys]?: 'notes';
+    tags: public_Tag[];
+    readonly [RelationKeys]?: 'notes' | 'tags';
   };
 }
 
@@ -468,6 +471,12 @@ type ContractBase = Omit<
             };
             readonly Tag: {
               columns: {
+                readonly authorId: {
+                  readonly dataType: 'pg/int4';
+                  readonly codecId: 'pg/int4@1';
+                  readonly nullable: false;
+                  readonly many: false;
+                };
                 readonly id: {
                   readonly dataType: 'pg/int4';
                   readonly codecId: 'pg/int4@1';
@@ -486,9 +495,29 @@ type ContractBase = Omit<
                 };
               };
               primaryKey: { readonly columns: readonly ['id'] };
-              uniques: readonly [{ readonly columns: readonly ['name'] }];
-              indexes: readonly [];
-              foreignKeys: readonly [];
+              uniques: readonly [{ readonly columns: readonly ['authorId', 'name'] }];
+              indexes: readonly [
+                {
+                  readonly name: 'Tag_authorId_idx_e47547ed';
+                  readonly prefix: 'Tag_authorId_idx';
+                  readonly columns: readonly ['authorId'];
+                  readonly unique: false;
+                },
+              ];
+              foreignKeys: readonly [
+                {
+                  readonly source: {
+                    readonly namespaceId: 'public' & NamespaceId;
+                    readonly tableName: 'Tag';
+                    readonly columns: readonly ['authorId'];
+                  };
+                  readonly target: {
+                    readonly namespaceId: 'public' & NamespaceId;
+                    readonly tableName: 'User';
+                    readonly columns: readonly ['id'];
+                  };
+                },
+              ];
             };
             readonly User: {
               columns: {
@@ -640,6 +669,10 @@ type ContractBase = Omit<
           };
           readonly Tag: {
             readonly fields: {
+              readonly authorId: {
+                readonly nullable: false;
+                readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/int4@1' };
+              };
               readonly id: {
                 readonly nullable: false;
                 readonly type: { readonly kind: 'scalar'; readonly codecId: 'pg/int4@1' };
@@ -650,6 +683,15 @@ type ContractBase = Omit<
               };
             };
             readonly relations: {
+              readonly author: {
+                readonly to: { readonly namespace: 'public' & NamespaceId; readonly model: 'User' };
+                readonly cardinality: 'N:1';
+                readonly nullable: false;
+                readonly on: {
+                  readonly localFields: readonly ['authorId'];
+                  readonly targetFields: readonly ['id'];
+                };
+              };
               readonly notes: {
                 readonly to: { readonly namespace: 'public' & NamespaceId; readonly model: 'Note' };
                 readonly cardinality: '1:N';
@@ -663,6 +705,7 @@ type ContractBase = Omit<
               readonly table: 'Tag';
               readonly namespaceId: 'public';
               readonly fields: {
+                readonly authorId: { readonly column: 'authorId' };
                 readonly id: { readonly column: 'id' };
                 readonly name: { readonly column: 'name' };
               };
@@ -706,6 +749,14 @@ type ContractBase = Omit<
             readonly relations: {
               readonly notes: {
                 readonly to: { readonly namespace: 'public' & NamespaceId; readonly model: 'Note' };
+                readonly cardinality: '1:N';
+                readonly on: {
+                  readonly localFields: readonly ['id'];
+                  readonly targetFields: readonly ['authorId'];
+                };
+              };
+              readonly tags: {
+                readonly to: { readonly namespace: 'public' & NamespaceId; readonly model: 'Tag' };
                 readonly cardinality: '1:N';
                 readonly on: {
                   readonly localFields: readonly ['id'];

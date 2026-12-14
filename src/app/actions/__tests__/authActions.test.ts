@@ -5,7 +5,7 @@ import { UNEXPECTED_ERROR_MESSAGE } from '../../../lib/actionError';
 // 生成物 contract.d.ts のモデル型から導出する（実行時 import は発生しない）。
 import type { Models } from '../../../prisma/contract.d.js';
 
-type UserRow = Omit<Models.public_User, 'notes'>;
+type UserRow = Omit<Models.public_User, 'notes' | 'tags'>;
 
 /** User.create に渡された引数（createSession の引数検証にも使う）。 */
 type CreateUserArg = Pick<Models.public_User, 'email' | 'passwordHash' | 'name'>;
