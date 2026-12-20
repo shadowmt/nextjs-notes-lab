@@ -31,7 +31,7 @@
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.5",
-    "@types/bcryptjs": "^2.4.6",
+    "@types/bcryptjs": "^3.0.0",
     "@types/node": "^24.19.5",
     "@types/react": "^19",
     "@types/react-dom": "^19",
